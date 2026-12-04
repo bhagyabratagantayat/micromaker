@@ -1,0 +1,14 @@
+node_modules/
+.next/
+data/
+storage/
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+test-results/
+scripts/__pycache__/
+tsconfig.tsbuildinfo
+CERT-*.pdf
+ChatGPT Image*
