@@ -2,6 +2,7 @@ import {
   BlockStyleOverride,
   DiagramAttachment,
   FontFamilyId,
+  LayoutMode,
   PageSettings,
   Project,
   QAEntry,
@@ -19,20 +20,6 @@ export type BlockKind =
   | 'list-item'
   | 'paragraph'
   | 'diagram';
-
-export interface LayoutBlock {
-  id: string;
-  entryId: string;
-  questionNumber: string;
-  kind: BlockKind;
-  text: string;
-  moduleName?: string;
-  title?: string;
-  marks?: number;
-  diagram?: DiagramAttachment;
-  style: EffectiveBlockStyle;
-  estimatedHeightPx: number;
-}
 
 export interface EffectiveBlockStyle {
   fontSizePt: number;
@@ -53,9 +40,33 @@ export interface EffectiveBlockStyle {
   offsetY: number;
 }
 
+export interface LayoutBlock {
+  id: string;
+  entryId: string;
+  questionNumber: string;
+  kind: BlockKind;
+  text: string;
+  moduleName?: string;
+  title?: string;
+  marks?: number;
+  diagram?: DiagramAttachment;
+  style: EffectiveBlockStyle;
+  estimatedHeightPx: number;
+}
+
+export interface QuestionGroup {
+  entryId: string;
+  questionNumber: string;
+  marks: number;
+  estimatedHeightPx: number;
+  exceedsColumnHeight: boolean;
+  blocks: LayoutBlock[];
+}
+
 export interface PackedColumn {
   columnIndex: number;
   blocks: LayoutBlock[];
+  questionGroups: QuestionGroup[];
   usedHeightPx: number;
 }
 
@@ -64,15 +75,35 @@ export interface PackedPage {
   columns: PackedColumn[];
 }
 
+export interface HiddenEntrySummary {
+  id: string;
+  questionNumber: string;
+  title: string;
+  marks: number;
+  reason: string;
+}
+
+export interface OverflowWarning {
+  entryId: string;
+  questionNumber: string;
+  estimatedHeightPx: number;
+  columnHeightPx: number;
+}
+
 export interface LayoutResult {
   pages: PackedPage[];
   totalPages: number;
+  layoutMode: LayoutMode;
   columnWidthPx: number;
   columnWidthMm: number;
   columnHeightPx: number;
   columnHeightMm: number;
   headerHeightMm: number;
   footerHeightMm: number;
+  displayedEntryIds: string[];
+  hiddenEntries: HiddenEntrySummary[];
+  overflowWarnings: OverflowWarning[];
+  capacitySummary: string;
 }
 
 export function resolveFontCss(family: FontFamilyId): string {
@@ -91,28 +122,31 @@ export function resolveFontCss(family: FontFamilyId): string {
   }
 }
 
-function getCharWidthFactor(family: FontFamilyId, isUppercase = false): number {
+export function getCharWidthFactor(family: FontFamilyId, isUppercase = false): number {
   const base =
     family === 'times'
-      ? 0.485
+      ? 0.44
       : family === 'georgia'
-        ? 0.505
+        ? 0.47
         : family === 'mono'
-          ? 0.60
+          ? 0.58
           : family === 'arial'
-            ? 0.515
-            : 0.52;
-  return isUppercase ? base * 1.26 : base;
+            ? 0.49
+            : 0.49;
+  return isUppercase ? base * 1.24 : base;
 }
 
 export function mergeEffectiveStyle(
   base: TextStyleSettings,
   override: BlockStyleOverride | undefined,
-  printMonochrome: boolean
+  printMonochrome: boolean,
+  minFontSizePt = 7,
+  answerSpacingPx?: number
 ): EffectiveBlockStyle {
-  const fontSizePt = Math.min(24, Math.max(7, Number(override?.fontSize ?? base.fontSize ?? 13)));
-  const headingDiff = (base.headingSize ?? 14) - (base.fontSize ?? 13);
-  const headingSizePt = Math.min(28, Math.max(7, fontSizePt + headingDiff));
+  const minSz = Math.max(7, Math.min(24, minFontSizePt || 7));
+  const fontSizePt = Math.min(24, Math.max(minSz, Number(override?.fontSize ?? base.fontSize ?? 9)));
+  const headingDiff = (base.headingSize ?? fontSizePt + 0.5) - (base.fontSize ?? fontSizePt);
+  const headingSizePt = Math.min(28, Math.max(minSz, fontSizePt + headingDiff));
   const rawColor = override?.textColor ?? base.textColor ?? '#000000';
   return {
     fontSizePt,
@@ -123,9 +157,9 @@ export function mergeEffectiveStyle(
     underline: override?.underline ?? base.underline ?? false,
     textColor: printMonochrome ? '#000000' : rawColor,
     highlightColor: printMonochrome ? 'transparent' : (override?.highlightColor ?? base.highlightColor ?? 'transparent'),
-    lineHeight: Math.max(1.08, Math.min(2.2, Number(base.lineHeight ?? 1.28))),
+    lineHeight: Math.max(1.08, Math.min(2.2, Number(base.lineHeight ?? 1.22))),
     letterSpacing: Number(base.letterSpacing ?? 0),
-    paragraphSpacing: Math.max(0, Number(base.paragraphSpacing ?? 3)),
+    paragraphSpacing: Math.max(0, Number(answerSpacingPx ?? base.paragraphSpacing ?? 2)),
     textAlign: override?.textAlign ?? base.textAlign ?? 'left',
     paddingPx: Math.max(0, Number(override?.paddingPx ?? base.paddingPx ?? 2)),
     marginPx: Math.max(0, Number(override?.marginPx ?? base.marginPx ?? 0)),
@@ -134,7 +168,7 @@ export function mergeEffectiveStyle(
   };
 }
 
-function estimateWrappedLines(
+export function estimateWrappedLines(
   text: string,
   fontSizePt: number,
   fontFamily: FontFamilyId,
@@ -194,32 +228,62 @@ function isHeadingLine(line: string): boolean {
   const t = line.trim();
   if (t.length > 78) return false;
   if (/^#{1,3}\s+/.test(t)) return true;
-  if (/^\d{1,2}\.\s+[A-Z0-9]/.test(t) && !/[.!?]$/.test(t)) return true;
+  if (/^\d{1,2}\.\s+[A-Za-z0-9]/.test(t) && !/[.!?]$/.test(t)) return true;
   if (/^\*[A-Za-z0-9\s/&-]+:\*$/.test(t)) return true;
   return false;
 }
 
-function entryToBlocks(
+export function entryToBlocks(
   entry: QAEntry,
   pageSettings: PageSettings,
   baseStyle: TextStyleSettings,
   colWidthPx: number
 ): LayoutBlock[] {
-  const style = mergeEffectiveStyle(baseStyle, entry.styleOverrides, pageSettings.printMonochrome);
+  const style = mergeEffectiveStyle(
+    baseStyle,
+    entry.styleOverrides,
+    pageSettings.printMonochrome,
+    pageSettings.minFontSizePt ?? 7,
+    pageSettings.answerSpacingPx
+  );
   const availWidthPx = Math.max(36, colWidthPx - style.paddingPx * 2 - style.marginPx * 2);
   const blocks: LayoutBlock[] = [];
 
   // 1. Question Header block
   let headerLines = 0;
   if (entry.moduleName) {
-    headerLines += estimateWrappedLines(entry.moduleName.toUpperCase(), style.fontSizePt * 0.9, style.fontFamily, style.letterSpacing, availWidthPx, true, true);
+    headerLines += estimateWrappedLines(
+      entry.moduleName.toUpperCase(),
+      style.fontSizePt * 0.9,
+      style.fontFamily,
+      style.letterSpacing,
+      availWidthPx,
+      true,
+      true
+    );
   }
   if (entry.title) {
-    headerLines += estimateWrappedLines(entry.title.toUpperCase(), style.headingSizePt * 0.96, style.fontFamily, style.letterSpacing, availWidthPx, true, true);
+    const titleSz = style.fontSizePt >= 12 ? Math.max(8, style.fontSizePt * 0.9) : style.headingSizePt;
+    headerLines += estimateWrappedLines(
+      entry.title.toUpperCase(),
+      titleSz,
+      style.fontFamily,
+      style.letterSpacing,
+      availWidthPx,
+      true,
+      true
+    );
   }
   const qLine = `${entry.questionNumber ? entry.questionNumber + '. ' : ''}${entry.questionText}`;
-  headerLines += estimateWrappedLines(qLine, style.fontSizePt, style.fontFamily, style.letterSpacing, availWidthPx, true);
-  headerLines += 1.6; // Marks + Answer: label + border spacing
+  headerLines += estimateWrappedLines(
+    qLine,
+    style.fontSizePt,
+    style.fontFamily,
+    style.letterSpacing,
+    availWidthPx,
+    true
+  );
+  headerLines += 1.6; // Marks + Answer: label + separator
 
   const headerHeight =
     headerLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
@@ -261,9 +325,8 @@ function entryToBlocks(
         const hPx =
           hLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
           style.paragraphSpacing +
-          style.paddingPx * 2 +
           style.marginPx * 2 +
-          5;
+          4;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -310,9 +373,7 @@ function entryToBlocks(
         const iPx =
           iLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
           Math.max(1, style.paragraphSpacing * 0.85) +
-          style.paddingPx * 2 +
-          style.marginPx * 2 +
-          1;
+          style.marginPx * 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -332,7 +393,10 @@ function entryToBlocks(
           availWidthPx,
           style.bold
         );
-        const pPx = pLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) + style.paragraphSpacing + style.paddingPx * 2;
+        const pPx =
+          pLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
+          style.paragraphSpacing +
+          style.marginPx * 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -350,8 +414,8 @@ function entryToBlocks(
       entryId: entry.id,
       questionNumber: entry.questionNumber,
       kind: 'paragraph',
-      text: '[Answer pending — click AI Generate or type answer]',
-      style: { ...style, italic: true, textColor: '#64748B' },
+      text: '[Answer pending — click AI Answer or type answer]',
+      style: { ...style, italic: true, textColor: pageSettings.printMonochrome ? '#404040' : '#64748B' },
       estimatedHeightPx: Math.ceil(style.fontSizePt * PT_TO_PX * style.lineHeight * 2 + 6),
     });
   }
@@ -377,6 +441,108 @@ function entryToBlocks(
   return blocks;
 }
 
+interface QuestionUnit {
+  entry: QAEntry;
+  originalIndex: number;
+  priorityTier: number; // 0: >=16m, 1: >=10m, 2: 8m, 3: <=6m
+  allowSharing: boolean;
+  blocks: LayoutBlock[];
+  estimatedHeightPx: number;
+}
+
+function buildQuestionUnit(
+  entry: QAEntry,
+  originalIndex: number,
+  ps: PageSettings,
+  baseStyle: TextStyleSettings,
+  colWidthPx: number,
+  colHeightPx: number
+): QuestionUnit {
+  const blocks = entryToBlocks(entry, ps, baseStyle, colWidthPx);
+  const spacing = Math.max(2, ps.questionSpacingPx ?? 6);
+  const estimatedHeightPx = blocks.reduce((sum, b) => sum + b.estimatedHeightPx, 0) + spacing;
+  const marks = Number(entry.marks ?? 8);
+
+  let priorityTier = 3;
+  if (marks >= 16) priorityTier = 0;
+  else if (marks >= 10) priorityTier = 1;
+  else if (marks >= 8) priorityTier = 2;
+
+  // Dedicated rule: >=10m never shares a column; 8m shares only if <= 42% col height; <=6m shares if <= 58% col height
+  const canPack = Boolean(ps.packShortQuestions ?? true) && (ps.maxQuestionsPerColumn ?? 2) >= 2;
+  const allowSharing =
+    canPack &&
+    ((marks <= 6 && estimatedHeightPx <= colHeightPx * 0.58) ||
+      (marks === 8 && estimatedHeightPx <= colHeightPx * 0.42));
+
+  return {
+    entry,
+    originalIndex,
+    priorityTier,
+    allowSharing,
+    blocks,
+    estimatedHeightPx,
+  };
+}
+
+/**
+ * Estimates character/word/line budget inside a target column for the Space-Aware AI Engine.
+ */
+export function computeColumnSpaceBudget(project: Project, entryId?: string): {
+  columnWidthPx: number;
+  columnHeightPx: number;
+  availableAnswerHeightPx: number;
+  charsPerLine: number;
+  maxLines: number;
+  wordBudget: number;
+  charBudget: number;
+} {
+  const ps = project.pageSettings;
+  const headerH = ps.showHeaderTitle ? 8.3 : 0;
+  const footerH = ps.showPageNumbers ? 7.8 : 0;
+  const contentWidthMm = Math.max(60, ps.widthMm - ps.marginLeftMm - ps.marginRightMm);
+  const contentHeightMm = Math.max(80, ps.heightMm - ps.marginTopMm - ps.marginBottomMm - headerH - footerH);
+  const columnsCount = Math.min(4, Math.max(1, ps.columns)) as 1 | 2 | 3 | 4;
+  const columnWidthMm = (contentWidthMm - (columnsCount - 1) * ps.columnGapMm) / columnsCount;
+  const columnWidthPx = columnWidthMm * MM_TO_PX;
+  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.96;
+
+  const entry = entryId ? (project.entries ?? []).find((e) => e.id === entryId) : undefined;
+  const style = mergeEffectiveStyle(
+    project.textStyle,
+    entry?.styleOverrides,
+    ps.printMonochrome,
+    ps.minFontSizePt ?? 7,
+    ps.answerSpacingPx
+  );
+
+  // Measure header height if entry is provided, otherwise reserve ~78px typical header
+  let headerPx = 78;
+  if (entry) {
+    const hdrOnly = entryToBlocks({ ...entry, answerFormatted: '', answerRaw: '', diagrams: [] }, ps, project.textStyle, columnWidthPx);
+    headerPx = hdrOnly[0]?.estimatedHeightPx ?? 78;
+  }
+
+  const availableAnswerHeightPx = Math.max(60, columnHeightPx - headerPx - (ps.questionSpacingPx ?? 6) - 10);
+  const lineBoxPx = style.fontSizePt * PT_TO_PX * style.lineHeight + style.paddingPx * 0.5;
+  const maxLines = Math.max(4, Math.floor(availableAnswerHeightPx / Math.max(8, lineBoxPx)));
+  const availWidthPx = Math.max(36, columnWidthPx - style.paddingPx * 2 - style.marginPx * 2);
+  const avgCharPx = style.fontSizePt * PT_TO_PX * getCharWidthFactor(style.fontFamily, false);
+  const charsPerLine = Math.max(12, Math.floor((availWidthPx * 0.92) / Math.max(3, avgCharPx)));
+  const charBudget = Math.floor(maxLines * charsPerLine * 0.86);
+  const wordBudget = Math.max(25, Math.floor(charBudget / 6.2));
+
+  return {
+    columnWidthPx,
+    columnHeightPx,
+    availableAnswerHeightPx,
+    charsPerLine,
+    maxLines,
+    wordBudget,
+    charBudget,
+  };
+}
+
 function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, colWidthPx: number): LayoutBlock[] {
   if (block.estimatedHeightPx <= maxColHeightPx || block.kind === 'diagram' || block.kind === 'question-header') {
     return [block];
@@ -388,7 +554,7 @@ function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, col
   const linePx = block.style.fontSizePt * PT_TO_PX * block.style.lineHeight;
   const maxLines = Math.max(2, Math.floor((maxColHeightPx - block.style.paragraphSpacing - 8) / linePx));
   const avgCharPx = block.style.fontSizePt * PT_TO_PX * getCharWidthFactor(block.style.fontFamily);
-  const charsPerChunk = Math.max(40, Math.floor((availWidthPx * 0.9 / Math.max(3, avgCharPx)) * maxLines));
+  const charsPerChunk = Math.max(40, Math.floor(((availWidthPx * 0.9) / Math.max(3, avgCharPx)) * maxLines));
 
   const chunks: LayoutBlock[] = [];
   let buf: string[] = [];
@@ -397,7 +563,14 @@ function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, col
   for (const w of words) {
     if (len + w.length + 1 > charsPerChunk && buf.length > 0) {
       const txt = buf.join(' ');
-      const estLines = estimateWrappedLines(txt, block.style.fontSizePt, block.style.fontFamily, block.style.letterSpacing, availWidthPx, block.style.bold);
+      const estLines = estimateWrappedLines(
+        txt,
+        block.style.fontSizePt,
+        block.style.fontFamily,
+        block.style.letterSpacing,
+        availWidthPx,
+        block.style.bold
+      );
       chunks.push({
         ...block,
         id: `${block.id}-part-${part++}`,
@@ -413,7 +586,14 @@ function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, col
   }
   if (buf.length > 0) {
     const txt = buf.join(' ');
-    const estLines = estimateWrappedLines(txt, block.style.fontSizePt, block.style.fontFamily, block.style.letterSpacing, availWidthPx, block.style.bold);
+    const estLines = estimateWrappedLines(
+      txt,
+      block.style.fontSizePt,
+      block.style.fontFamily,
+      block.style.letterSpacing,
+      availWidthPx,
+      block.style.bold
+    );
     chunks.push({
       ...block,
       id: `${block.id}-part-${part}`,
@@ -425,12 +605,12 @@ function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, col
 }
 
 /**
- * Deterministically packs all Q&A entries across A4 pages and columns.
- * Guarantees zero overlap, zero clipping, orphan heading protection, and clean continuations.
+ * Atomic 4-Column Question Distribution + Strict Single-Page / Multi-Page / Flow A4 Layout Engine.
  */
 export function paginateProject(project: Project): LayoutResult {
   const ps = project.pageSettings;
   const entries = project.entries ?? [];
+  const layoutMode: LayoutMode = ps.layoutMode || 'strict-single-page';
 
   const headerHeightMm = ps.showHeaderTitle ? 6.5 : 0;
   const footerHeightMm = ps.showPageNumbers ? 6.0 : 0;
@@ -440,22 +620,194 @@ export function paginateProject(project: Project): LayoutResult {
   const contentWidthMm = Math.max(60, ps.widthMm - ps.marginLeftMm - ps.marginRightMm);
   const contentHeightMm = Math.max(
     80,
-    ps.heightMm -
-    ps.marginTopMm -
-    ps.marginBottomMm -
-    headerHeightMm -
-    footerHeightMm -
-    headerGapMm -
-    footerGapMm
+    ps.heightMm - ps.marginTopMm - ps.marginBottomMm - headerHeightMm - footerHeightMm - headerGapMm - footerGapMm
   );
 
   const columnsCount = Math.min(4, Math.max(1, ps.columns)) as 1 | 2 | 3 | 4;
   const gapTotalMm = (columnsCount - 1) * ps.columnGapMm;
   const columnWidthMm = (contentWidthMm - gapTotalMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.92; // clean bottom breathing room across 7-24pt
+  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.96;
 
-  // Build flat stream of atomic blocks, splitting only oversized paragraphs
+  const createPage = (pageNumber: number): PackedPage => ({
+    pageNumber,
+    columns: Array.from({ length: columnsCount }, (_, columnIndex) => ({
+      columnIndex,
+      blocks: [],
+      questionGroups: [],
+      usedHeightPx: 0,
+    })),
+  });
+
+  if (entries.length === 0) {
+    return {
+      pages: [createPage(1)],
+      totalPages: 1,
+      layoutMode,
+      columnWidthPx,
+      columnWidthMm,
+      columnHeightPx,
+      columnHeightMm: contentHeightMm,
+      headerHeightMm,
+      footerHeightMm,
+      displayedEntryIds: [],
+      hiddenEntries: [],
+      overflowWarnings: [],
+      capacitySummary: '0 questions in project.',
+    };
+  }
+
+  // Legacy continuous flow mode (splits long answers cleanly with Q N (contd.) across pages/columns)
+  if (layoutMode === 'flow') {
+    return paginateContinuousFlow(
+      project,
+      columnsCount,
+      columnWidthPx,
+      columnWidthMm,
+      columnHeightPx,
+      contentHeightMm,
+      headerHeightMm,
+      footerHeightMm,
+      createPage
+    );
+  }
+
+  // Build atomic units and sort by priority tier while preserving user sequence inside each tier
+  const units = entries.map((e, idx) =>
+    buildQuestionUnit(e, idx, ps, project.textStyle, columnWidthPx, columnHeightPx)
+  );
+  const prioritized = [...units].sort((a, b) => {
+    if (a.priorityTier !== b.priorityTier) return a.priorityTier - b.priorityTier;
+    return a.originalIndex - b.originalIndex;
+  });
+
+  const maxPerCol = Math.min(2, Math.max(1, ps.maxQuestionsPerColumn ?? 2));
+  const pages: PackedPage[] = [];
+  const overflowWarnings: OverflowWarning[] = [];
+  const displayedEntryIds: string[] = [];
+  const queue = [...prioritized];
+
+  const packOnePage = (pageNumber: number) => {
+    const page = createPage(pageNumber);
+    const colShareEligible: boolean[] = Array(columnsCount).fill(false);
+
+    // Pass 1: Anchor up to `columnsCount` priority questions (Q1->Col1, Q2->Col2, Q3->Col3, Q4->Col4)
+    for (let c = 0; c < columnsCount && queue.length > 0; c++) {
+      const unit = queue.shift()!;
+      const col = page.columns[c];
+      const exceeds = unit.estimatedHeightPx > columnHeightPx;
+      if (exceeds) {
+        overflowWarnings.push({
+          entryId: unit.entry.id,
+          questionNumber: unit.entry.questionNumber,
+          estimatedHeightPx: unit.estimatedHeightPx,
+          columnHeightPx: Math.round(columnHeightPx),
+        });
+      }
+      col.questionGroups.push({
+        entryId: unit.entry.id,
+        questionNumber: unit.entry.questionNumber,
+        marks: unit.entry.marks,
+        estimatedHeightPx: unit.estimatedHeightPx,
+        exceedsColumnHeight: exceeds,
+        blocks: unit.blocks,
+      });
+      col.blocks.push(...unit.blocks);
+      col.usedHeightPx += unit.estimatedHeightPx;
+      colShareEligible[c] = unit.allowSharing;
+      displayedEntryIds.push(unit.entry.id);
+    }
+
+    // Pass 2: Pack at most ONE additional short question per eligible column if space permits
+    if (ps.packShortQuestions && maxPerCol >= 2 && queue.length > 0) {
+      for (let c = 0; c < columnsCount && queue.length > 0; c++) {
+        if (!colShareEligible[c]) continue;
+        const col = page.columns[c];
+        if (col.questionGroups.length >= maxPerCol) continue;
+        const remainingH = columnHeightPx - col.usedHeightPx;
+        const candidateIdx = queue.findIndex(
+          (u) => u.allowSharing && u.estimatedHeightPx <= remainingH
+        );
+        if (candidateIdx >= 0) {
+          const [cand] = queue.splice(candidateIdx, 1);
+          col.questionGroups.push({
+            entryId: cand.entry.id,
+            questionNumber: cand.entry.questionNumber,
+            marks: cand.entry.marks,
+            estimatedHeightPx: cand.estimatedHeightPx,
+            exceedsColumnHeight: false,
+            blocks: cand.blocks,
+          });
+          col.blocks.push(...cand.blocks);
+          col.usedHeightPx += cand.estimatedHeightPx;
+          displayedEntryIds.push(cand.entry.id);
+        }
+      }
+    }
+
+    return page;
+  };
+
+  if (layoutMode === 'strict-single-page' && !ps.showHiddenQuestions) {
+    pages.push(packOnePage(1));
+  } else {
+    while (queue.length > 0) {
+      pages.push(packOnePage(pages.length + 1));
+    }
+  }
+
+  const hiddenEntries: HiddenEntrySummary[] = queue.map((u) => ({
+    id: u.entry.id,
+    questionNumber: u.entry.questionNumber,
+    title: u.entry.title || u.entry.questionText.slice(0, 50),
+    marks: u.entry.marks,
+    reason:
+      u.priorityTier <= 1
+        ? `Exceeds 4-column single-page capacity (${u.entry.marks}-mark dedicated column rule)`
+        : 'Exceeds 4-column single-page capacity',
+  }));
+
+  const displayedCount = displayedEntryIds.length;
+  const hiddenCount = hiddenEntries.length;
+  const capacitySummary =
+    hiddenCount > 0
+      ? `${displayedCount} questions displayed — ${hiddenCount} additional question${
+          hiddenCount === 1 ? '' : 's'
+        } hidden due to page capacity.`
+      : `${displayedCount} question${displayedCount === 1 ? '' : 's'} displayed across ${pages.length} A4 page${
+          pages.length === 1 ? '' : 's'
+        }.`;
+
+  return {
+    pages,
+    totalPages: pages.length,
+    layoutMode,
+    columnWidthPx,
+    columnWidthMm,
+    columnHeightPx,
+    columnHeightMm: contentHeightMm,
+    headerHeightMm,
+    footerHeightMm,
+    displayedEntryIds,
+    hiddenEntries,
+    overflowWarnings,
+    capacitySummary,
+  };
+}
+
+function paginateContinuousFlow(
+  project: Project,
+  columnsCount: 1 | 2 | 3 | 4,
+  columnWidthPx: number,
+  columnWidthMm: number,
+  columnHeightPx: number,
+  contentHeightMm: number,
+  headerHeightMm: number,
+  footerHeightMm: number,
+  createPage: (pageNumber: number) => PackedPage
+): LayoutResult {
+  const ps = project.pageSettings;
+  const entries = project.entries ?? [];
   const allBlocks: LayoutBlock[] = [];
   for (const entry of entries) {
     const rawBlocks = entryToBlocks(entry, ps, project.textStyle, columnWidthPx);
@@ -464,32 +816,8 @@ export function paginateProject(project: Project): LayoutResult {
     }
   }
 
-  const pages: PackedPage[] = [];
-  const createPage = (pageNumber: number): PackedPage => ({
-    pageNumber,
-    columns: Array.from({ length: columnsCount }, (_, columnIndex) => ({
-      columnIndex,
-      blocks: [],
-      usedHeightPx: 0,
-    })),
-  });
-
-  if (allBlocks.length === 0) {
-    pages.push(createPage(1));
-    return {
-      pages,
-      totalPages: 1,
-      columnWidthPx,
-      columnWidthMm,
-      columnHeightPx,
-      columnHeightMm: contentHeightMm,
-      headerHeightMm,
-      footerHeightMm,
-    };
-  }
-
-  let currentPage = createPage(1);
-  pages.push(currentPage);
+  const pages: PackedPage[] = [createPage(1)];
+  let currentPage = pages[0];
   let colIdx = 0;
 
   const advanceColumn = (continuingEntryId?: string, continuingQNum?: string, continuingStyle?: EffectiveBlockStyle) => {
@@ -519,18 +847,19 @@ export function paginateProject(project: Project): LayoutResult {
     const nextBlock = allBlocks[i + 1];
     const col = currentPage.columns[colIdx];
 
-    // If starting a brand new question near the very bottom (< 55px or header + 1st body block won't fit), move cleanly to next column
     let requiredHeight = block.estimatedHeightPx;
-    if ((block.kind === 'question-header' || block.kind === 'section-heading') && nextBlock && nextBlock.entryId === block.entryId) {
+    if (
+      (block.kind === 'question-header' || block.kind === 'section-heading') &&
+      nextBlock &&
+      nextBlock.entryId === block.entryId
+    ) {
       requiredHeight += Math.min(nextBlock.estimatedHeightPx, 64);
     }
 
     const remaining = columnHeightPx - col.usedHeightPx;
-
     if (col.blocks.length > 0 && requiredHeight > remaining) {
       const isContinuingSameEntry =
-        block.kind !== 'question-header' &&
-        col.blocks.some((b) => b.entryId === block.entryId);
+        block.kind !== 'question-header' && col.blocks.some((b) => b.entryId === block.entryId);
       advanceColumn(
         isContinuingSameEntry ? block.entryId : undefined,
         isContinuingSameEntry ? block.questionNumber : undefined,
@@ -543,16 +872,21 @@ export function paginateProject(project: Project): LayoutResult {
     activeCol.usedHeightPx += block.estimatedHeightPx;
   }
 
-  // Remove any trailing empty page
   const nonEmptyPages = pages.filter((p) => p.columns.some((c) => c.blocks.length > 0));
+  const finalPages = nonEmptyPages.length > 0 ? nonEmptyPages : [createPage(1)];
   return {
-    pages: nonEmptyPages.length > 0 ? nonEmptyPages : [createPage(1)],
-    totalPages: Math.max(1, nonEmptyPages.length),
+    pages: finalPages,
+    totalPages: finalPages.length,
+    layoutMode: 'flow',
     columnWidthPx,
     columnWidthMm,
     columnHeightPx,
     columnHeightMm: contentHeightMm,
     headerHeightMm,
     footerHeightMm,
+    displayedEntryIds: entries.map((e) => e.id),
+    hiddenEntries: [],
+    overflowWarnings: [],
+    capacitySummary: `${entries.length} questions flowing across ${finalPages.length} pages.`,
   };
 }

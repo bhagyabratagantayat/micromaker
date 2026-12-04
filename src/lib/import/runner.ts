@@ -35,7 +35,7 @@ async function execPdfTools<T>(args: string[], maxBuffer: number, timeout: numbe
 
 export async function runPdfExtract(pdfPath: string, ocrLang = 'eng+hin'): Promise<PdfExtractResult> {
   const safeLang = /^[a-z_+]{3,15}$/i.test(ocrLang) ? ocrLang : 'eng+hin';
-  return execPdfTools<PdfExtractResult>(['extract-pdf', pdfPath, safeLang], 50 * 1024 * 1024, 300000);
+  return execPdfTools<PdfExtractResult>(['extract-pdf', pdfPath, safeLang], 50 * 1024 * 1024, 600000);
 }
 
 export async function runImageOcr(

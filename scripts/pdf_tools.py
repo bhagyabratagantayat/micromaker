@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Tuple
 
 import pymupdf
@@ -25,10 +26,11 @@ TESSERACT_BIN = os.environ.get("TESSERACT_BIN", "tesseract")
 
 
 def run_tesseract_tsv(img: Image.Image, psm: int = 6, lang: str = "eng+hin") -> Tuple[str, float]:
-    """Run Tesseract OCR on a PIL Image and return (text, mean_confidence)."""
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-        tmp_path = tmp.name
-    try:
+    """Run Tesseract OCR once returning both plain text (.txt) and TSV confidence data (.tsv)."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "input.png")
+        out_base = os.path.join(tmp_dir, "output")
+
         # Convert to crisp grayscale and upscale narrow columns so Tesseract preserves word spacing
         gray = ImageOps.grayscale(img)
         if gray.width < 1100:
@@ -39,36 +41,39 @@ def run_tesseract_tsv(img: Image.Image, psm: int = 6, lang: str = "eng+hin") -> 
             )
         gray.save(tmp_path, format="PNG")
 
-        # Get TSV for confidence + structured text
-        tsv_proc = subprocess.run(
-            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", lang, "tsv"],
+        sub_env = os.environ.copy()
+        sub_env.setdefault("OMP_THREAD_LIMIT", "2")
+        subprocess.run(
+            [TESSERACT_BIN, tmp_path, out_base, "--psm", str(psm), "-l", lang, "txt", "tsv"],
             capture_output=True,
             text=True,
+            env=sub_env,
             timeout=120,
         )
-        txt_proc = subprocess.run(
-            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", lang],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        text = (txt_proc.stdout or "").strip()
+
+        txt_file = f"{out_base}.txt"
+        tsv_file = f"{out_base}.tsv"
+        text = ""
+        if os.path.exists(txt_file):
+            with open(txt_file, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read().strip()
+
         confs: List[float] = []
-        for line in (tsv_proc.stdout or "").splitlines()[1:]:
-            parts = line.split("\t")
-            if len(parts) >= 12:
-                try:
-                    c = float(parts[10])
-                    w = parts[11].strip()
-                    if c >= 0 and w:
-                        confs.append(c)
-                except ValueError:
-                    pass
+        if os.path.exists(tsv_file):
+            with open(tsv_file, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh.read().splitlines()[1:]:
+                    parts = line.split("\t")
+                    if len(parts) >= 12:
+                        try:
+                            c = float(parts[10])
+                            w = parts[11].strip()
+                            if c >= 0 and w:
+                                confs.append(c)
+                        except ValueError:
+                            pass
+
         mean_conf = round(sum(confs) / len(confs), 1) if confs else 0.0
         return text, mean_conf
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
 
 
 def detect_column_slices(img: Image.Image) -> List[Tuple[int, int]]:
@@ -148,11 +153,13 @@ def ocr_pil_image(img: Image.Image, lang: str = "eng+hin") -> Dict[str, Any]:
             "columns": [text],
         }
 
+    col_crops = [img.crop((x0, 0, x1, img.height)) for x0, x1 in slices]
+    with ThreadPoolExecutor(max_workers=min(4, len(col_crops))) as pool:
+        results = list(pool.map(lambda c_img: run_tesseract_tsv(c_img, psm=6, lang=lang), col_crops))
+
     col_texts: List[str] = []
     confs: List[float] = []
-    for x0, x1 in slices:
-        col_img = img.crop((x0, 0, x1, img.height))
-        t, c = run_tesseract_tsv(col_img, psm=6, lang=lang)
+    for t, c in results:
         if t:
             col_texts.append(t)
             confs.append(c)

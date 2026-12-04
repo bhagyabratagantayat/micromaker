@@ -383,11 +383,14 @@ export function EditorClient({
     });
   };
 
-  // AI Mode A: Question -> Answer
+  // AI Mode A: Space-Aware Question -> Micro-Answer
   const handleAiGenerate = async (entry: QAEntry) => {
     setAiBusyId(entry.id);
     setErrorMsg(null);
     try {
+      if (dirty) {
+        await saveProjectToServer(project, true);
+      }
       const res = await fetch('/api/ai/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -396,6 +399,9 @@ export function EditorClient({
           marks: entry.marks,
           subject: project.subject,
           includeDiagramSuggestion: true,
+          projectId: project.id,
+          entryId: entry.id,
+          spaceAware: true,
         }),
       });
       const data = await res.json();
@@ -405,13 +411,21 @@ export function EditorClient({
         answerRaw: entry.answerRaw || data.answerFormatted,
         sourceType: 'ai_generated',
         aiStatus: 'generated',
-        needsReview: true,
+        needsReview: Boolean(data.needsReview ?? true),
         reviewNote: data.diagramSuggestion?.suggested
           ? `${data.reviewNote} | Suggested Diagram: ${data.diagramSuggestion.title}`
           : data.reviewNote,
       });
-      setStatusMsg(`Generated ${entry.marks}-mark answer via ${data.provider}`);
-      setTimeout(() => setStatusMsg(null), 3500);
+      if (data.spaceFit?.spaceWarning) {
+        setErrorMsg(data.spaceFit.spaceWarning);
+      } else {
+        setStatusMsg(
+          data.spaceFit
+            ? `Generated & fitted (${data.spaceFit.measuredHeightPx}/${data.spaceFit.columnHeightPx}px via ${data.provider})`
+            : `Generated ${entry.marks}-mark answer via ${data.provider}`
+        );
+        setTimeout(() => setStatusMsg(null), 3500);
+      }
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'AI generation failed');
     } finally {
@@ -725,6 +739,8 @@ export function EditorClient({
               const isSelected = selectedEntryId === entry.id;
               const isEditing = editingEntryId === entry.id;
               const isBusy = aiBusyId === entry.id;
+              const isHiddenOverflow = layout.hiddenEntries.some((h) => h.id === entry.id);
+              const isColOverflow = layout.overflowWarnings.some((w) => w.entryId === entry.id);
 
               return (
                 <div
@@ -784,6 +800,16 @@ export function EditorClient({
                         {entry.needsReview && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
                             Needs Review
+                          </span>
+                        )}
+                        {isHiddenOverflow && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-semibold">
+                            Hidden (Capacity)
+                          </span>
+                        )}
+                        {isColOverflow && (
+                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">
+                            Exceeds Column
                           </span>
                         )}
                       </div>
@@ -905,7 +931,7 @@ export function EditorClient({
                             onChange={(e) => updateEntry(entry.id, { marks: Number(e.target.value) })}
                             className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                           >
-                            {[2, 4, 6, 8, 12, 16].map((m) => (
+                            {[2, 4, 6, 8, 10, 12, 16, 25].map((m) => (
                               <option key={m} value={m}>
                                 {m} Marks
                               </option>
@@ -1181,7 +1207,9 @@ export function EditorClient({
                 </button>
               </div>
               <p className="text-[11px] text-slate-600">{v.note}</p>
-              <p className="text-[10px] text-slate-400">{new Date(v.createdAt).toLocaleString()}</p>
+              <p className="text-[10px] text-slate-400">
+                {(v.createdAt || '').slice(0, 16).replace('T', ' ')} UTC
+              </p>
             </div>
           ))
         )}
@@ -1212,25 +1240,25 @@ export function EditorClient({
                 onClick={() => setFontSize(DEFAULT_TEXT_STYLE.fontSize)}
                 className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
               >
-                <RotateCcw className="w-3 h-3" /> Reset (13)
+                <RotateCcw className="w-3 h-3" /> Reset ({DEFAULT_TEXT_STYLE.fontSize})
               </button>
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 aria-label="Decrease font size"
-                onClick={() => setFontSize(ts.fontSize - 1)}
+                onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, ts.fontSize - 1))}
                 className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <input
                 type="range"
-                min={7}
+                min={ps.minFontSizePt ?? 7}
                 max={24}
                 step={0.5}
                 value={ts.fontSize}
-                onChange={(e) => setFontSize(Number(e.target.value))}
+                onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
                 className="flex-1 accent-blue-600"
               />
               <button
@@ -1242,20 +1270,20 @@ export function EditorClient({
               </button>
               <input
                 type="number"
-                min={7}
+                min={ps.minFontSizePt ?? 7}
                 max={24}
                 step={0.5}
                 value={ts.fontSize}
-                onChange={(e) => setFontSize(Number(e.target.value))}
+                onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
                 className="w-14 px-1.5 py-1 text-xs text-center border border-slate-300 rounded-lg bg-white font-semibold"
               />
             </div>
 
             <div className="flex flex-wrap gap-1">
-              {[7, 9, 11, 13, 15, 18, 24].map((sz) => (
+              {[7, 8, 9, 10, 11, 12, 13, 15, 18, 24].map((sz) => (
                 <button
                   key={sz}
-                  onClick={() => setFontSize(sz)}
+                  onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, sz))}
                   className={`px-2 py-0.5 text-[11px] rounded font-semibold ${
                     ts.fontSize === sz
                       ? 'bg-blue-600 text-white'
@@ -1622,6 +1650,30 @@ export function EditorClient({
     if (rightTab === 'layout') {
       return (
         <div className="p-3 space-y-4 overflow-y-auto h-full">
+          {/* Distribution Mode */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-slate-600 uppercase block">
+              Page Distribution Mode
+            </label>
+            <select
+              value={ps.layoutMode || 'strict-single-page'}
+              onChange={(e) =>
+                commitProject((p) => ({
+                  ...p,
+                  pageSettings: {
+                    ...p.pageSettings,
+                    layoutMode: e.target.value as 'strict-single-page' | 'multi-page' | 'flow',
+                  },
+                }))
+              }
+              className="w-full px-2.5 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="strict-single-page">Strict Single-Page 4-Col (Default)</option>
+              <option value="multi-page">Multi-Page Atomic (No Question Split)</option>
+              <option value="flow">Continuous Flow (Split Long Q&As)</option>
+            </select>
+          </div>
+
           <div>
             <label className="text-[11px] font-bold text-slate-600 uppercase block mb-2">
               A4 Columns ({ps.columns})
@@ -1648,7 +1700,7 @@ export function EditorClient({
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex justify-between text-xs">
               <span>Column Gap</span>
               <span className="font-semibold">{ps.columnGapMm} mm</span>
@@ -1667,6 +1719,60 @@ export function EditorClient({
               }
               className="w-full accent-blue-600"
             />
+
+            <div className="flex justify-between text-xs">
+              <span>Min Readable Font Size</span>
+              <span className="font-semibold">{ps.minFontSizePt ?? 7} pt</span>
+            </div>
+            <input
+              type="range"
+              min={7}
+              max={13}
+              step={0.5}
+              value={ps.minFontSizePt ?? 7}
+              onChange={(e) =>
+                commitProject((p) => ({
+                  ...p,
+                  pageSettings: { ...p.pageSettings, minFontSizePt: Number(e.target.value) },
+                }))
+              }
+              className="w-full accent-blue-600"
+            />
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <label className="flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+                <span>Q Gap</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={24}
+                  value={ps.questionSpacingPx ?? 6}
+                  onChange={(e) =>
+                    commitProject((p) => ({
+                      ...p,
+                      pageSettings: { ...p.pageSettings, questionSpacingPx: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-12 text-right font-semibold border border-slate-200 rounded px-1"
+                />
+              </label>
+              <label className="flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+                <span>Ans Gap</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={16}
+                  value={ps.answerSpacingPx ?? 2}
+                  onChange={(e) =>
+                    commitProject((p) => ({
+                      ...p,
+                      pageSettings: { ...p.pageSettings, answerSpacingPx: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-12 text-right font-semibold border border-slate-200 rounded px-1"
+                />
+              </label>
+            </div>
           </div>
 
           <div className="space-y-2 pt-2 border-t border-slate-200">
@@ -1701,12 +1807,30 @@ export function EditorClient({
           </div>
 
           <div className="space-y-2 pt-2 border-t border-slate-200 text-xs">
+            <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200">
+              <span className="font-medium text-slate-700">Max Short Qs / Column</span>
+              <select
+                value={ps.maxQuestionsPerColumn ?? 2}
+                onChange={(e) =>
+                  commitProject((p) => ({
+                    ...p,
+                    pageSettings: { ...p.pageSettings, maxQuestionsPerColumn: Number(e.target.value) as 1 | 2 },
+                  }))
+                }
+                className="border border-slate-200 rounded px-2 py-0.5 font-semibold"
+              >
+                <option value={1}>1 Q / Col</option>
+                <option value={2}>Max 2 / Col</option>
+              </select>
+            </label>
             {(
               [
+                ['Compact Question Packing', 'packShortQuestions'],
+                ['Black & White Print Mode', 'printMonochrome'],
+                ['Show Hidden Questions', 'showHiddenQuestions'],
                 ['Show Column Dividers', 'showColumnDividers'],
                 ['Show Header Title', 'showHeaderTitle'],
                 ['Show Page Numbers', 'showPageNumbers'],
-                ['Compact Micro Mode', 'compactMode'],
                 ['Show Alignment Grid', 'showGrid'],
                 ['Snap Position to Grid', 'snapToGrid'],
               ] as const
@@ -1733,11 +1857,12 @@ export function EditorClient({
               commitProject((p) => ({
                 ...p,
                 pageSettings: { ...DEFAULT_PAGE_SETTINGS },
+                textStyle: { ...DEFAULT_TEXT_STYLE },
               }))
             }
             className="w-full py-2 text-xs font-semibold text-slate-600 border border-slate-300 rounded-xl hover:bg-slate-50"
           >
-            Restore Default A4 Page Layout
+            Reset Layout
           </button>
         </div>
       );
@@ -2069,6 +2194,43 @@ export function EditorClient({
               </select>
             </div>
           </div>
+
+          {/* Strict Capacity / Overflow Notification Bar */}
+          {(layout.hiddenEntries.length > 0 || layout.overflowWarnings.length > 0) && (
+            <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <span className="font-semibold">
+                {layout.hiddenEntries.length > 0
+                  ? layout.capacitySummary
+                  : `${layout.overflowWarnings.length} question(s) exceed column height — consider Space-Aware AI shortening or Multi-Page mode.`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {layout.hiddenEntries.length > 0 && (
+                  <button
+                    onClick={() =>
+                      commitProject((p) => ({
+                        ...p,
+                        pageSettings: { ...p.pageSettings, showHiddenQuestions: true },
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold"
+                  >
+                    Display Hidden ({layout.hiddenEntries.length})
+                  </button>
+                )}
+                <button
+                  onClick={() =>
+                    commitProject((p) => ({
+                      ...p,
+                      pageSettings: { ...p.pageSettings, layoutMode: 'multi-page' },
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold"
+                >
+                  Use Multi-Page Mode
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Scrollable A4 Viewport */}
           <div

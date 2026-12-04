@@ -1,8 +1,15 @@
 import fs from 'node:fs';
 import { getAssetById } from '@/lib/db';
-import { LayoutBlock, LayoutResult, paginateProject, resolveFontCss } from '@/lib/layout/paginator';
+import {
+  entryToBlocks,
+  LayoutBlock,
+  LayoutResult,
+  paginateProject,
+  QuestionGroup,
+  resolveFontCss,
+} from '@/lib/layout/paginator';
 import { sanitizeSvgMarkup } from '@/lib/security';
-import { Project } from '@/types/micro-notes';
+import { Project, QAEntry } from '@/types/micro-notes';
 
 function escapeHtml(text: string): string {
   return text
@@ -31,13 +38,15 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
   const s = block.style;
   const fontStack = resolveFontCss(s.fontFamily);
   const accent = printMonochrome ? '#000000' : accentColor;
+  const borderNeutral = printMonochrome ? '#262626' : '#cbd5e1';
+
   const baseStyle = [
     `font-family: ${fontStack}`,
     `font-size: ${s.fontSizePt}pt`,
     `line-height: ${s.lineHeight}`,
     `letter-spacing: ${s.letterSpacing}px`,
-    `color: ${s.textColor}`,
-    `background-color: ${s.highlightColor}`,
+    `color: ${printMonochrome ? '#000000' : s.textColor}`,
+    `background-color: ${printMonochrome ? 'transparent' : s.highlightColor}`,
     `text-align: ${s.textAlign}`,
     `padding: ${s.paddingPx}px`,
     `margin: ${s.marginPx}px 0 ${s.paragraphSpacing}px 0`,
@@ -55,7 +64,7 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
 
   if (block.kind === 'question-header') {
     const modHtml = block.moduleName
-      ? `<div style="font-size:${Math.max(7, s.fontSizePt * 0.85)}pt;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:${accent};margin-bottom:1.5px;">${escapeHtml(
+      ? `<div style="font-size:${Math.max(7, s.fontSizePt * 0.85)}pt;font-weight:700;text-transform:uppercase;letter-spacing:0.3px;color:${accent};margin-bottom:1.5px;">${escapeHtml(
           block.moduleName
         )}</div>`
       : '';
@@ -67,11 +76,11 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
         )}</div>`
       : '';
     return `
-      <div style="${baseStyle}; border-top: 1px solid ${accent}; padding-top: 3px; margin-top: 2px;">
+      <div style="${baseStyle}; padding-top: 2px; margin-top: 0;">
         ${modHtml}
         ${titleHtml}
         <div style="font-weight:700;line-height:1.22;">${escapeHtml(block.text)}</div>
-        <div style="font-size:${Math.max(7, s.fontSizePt * 0.88)}pt;margin-top:1.5px;display:flex;justify-content:space-between;border-bottom:0.6px solid #cbd5e1;padding-bottom:1.5px;">
+        <div style="font-size:${Math.max(7, s.fontSizePt * 0.9)}pt;margin-top:2px;display:flex;justify-content:space-between;border-bottom:0.6px solid ${borderNeutral};padding-bottom:1.5px;">
           <span><strong>Marks:</strong> ${block.marks ?? 8}</span>
           <span style="font-weight:700;">Answer:</span>
         </div>
@@ -83,7 +92,7 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
     return `<div style="font-family:${fontStack};font-size:${Math.max(
       7,
       s.fontSizePt * 0.88
-    )}pt;font-weight:700;font-style:italic;color:${accent};border-bottom:0.5px solid #cbd5e1;margin-bottom:3px;padding-bottom:1px;">${escapeHtml(
+    )}pt;font-weight:700;font-style:italic;color:${accent};border-bottom:0.5px solid ${borderNeutral};margin-bottom:3px;padding-bottom:1px;">${escapeHtml(
       block.text
     )}</div>`;
   }
@@ -92,12 +101,12 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
     return `<div style="${baseStyle};font-weight:700;color:${accent};margin-top:${Math.max(
       2,
       s.paragraphSpacing + 1
-    )}px;margin-bottom:1.5px;">${escapeHtml(block.text)}</div>`;
+    )}px;margin-bottom:1px;">${escapeHtml(block.text)}</div>`;
   }
 
   if (block.kind === 'formula') {
     return `<div style="${baseStyle};font-weight:600;padding:2px 4px;border-left:1.5px solid ${accent};background:${
-      printMonochrome ? '#f8fafc' : '#eff6ff'
+      printMonochrome ? '#ffffff' : '#eff6ff'
     };">${escapeHtml(block.text)}</div>`;
   }
 
@@ -113,7 +122,7 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
       d.type === 'svg' && d.svgMarkup
         ? `<div style="width:${wPct}%;">${sanitizeSvgMarkup(d.svgMarkup)}</div>`
         : d.url
-          ? `<img src="${escapeHtml(resolveDiagramSrc(d.url))}" style="width:${wPct}%;height:auto;max-height:220px;object-fit:contain;border:0.5px solid #cbd5e1;" alt="${escapeHtml(
+          ? `<img src="${escapeHtml(resolveDiagramSrc(d.url))}" style="width:${wPct}%;height:auto;max-height:220px;object-fit:contain;border:0.5px solid ${borderNeutral};" alt="${escapeHtml(
               d.caption || 'Diagram'
             )}" />`
           : '';
@@ -130,6 +139,43 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
   return `<div style="${baseStyle}">${escapeHtml(block.text)}</div>`;
 }
 
+function renderQuestionGroupHtml(
+  group: QuestionGroup,
+  groupIdx: number,
+  totalGroups: number,
+  accent: string,
+  printMonochrome: boolean,
+  questionSpacingPx: number
+): string {
+  const borderCol = printMonochrome ? '#171717' : '#94a3b8';
+  const topBorder = groupIdx > 0 ? `border-top: 0.75px solid ${borderCol}; padding-top: 4px;` : '';
+  const marginBottom = groupIdx < totalGroups - 1 ? `margin-bottom: ${questionSpacingPx}px;` : '';
+  const inner = group.blocks.map((b) => renderBlockHtml(b, accent, printMonochrome)).join('\n');
+  return `<div class="qa-section" style="${topBorder}${marginBottom}">${inner}</div>`;
+}
+
+export function renderSingleQuestionMeasureHtml(
+  project: Project,
+  entry: QAEntry,
+  columnWidthPx: number
+): string {
+  const ps = project.pageSettings;
+  const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
+  const blocks = entryToBlocks(entry, ps, project.textStyle, columnWidthPx);
+  const blocksHtml = blocks.map((b) => renderBlockHtml(b, accent, ps.printMonochrome)).join('\n');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" />
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; }
+  #measure-qa-unit { width: ${columnWidthPx}px; box-sizing: border-box; }
+  #measure-qa-unit * { box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; }
+</style>
+</head>
+<body><div id="measure-qa-unit">${blocksHtml}</div></body>
+</html>`;
+}
+
 export function renderProjectToPrintHtml(project: Project, existingLayout?: LayoutResult): {
   html: string;
   layout: LayoutResult;
@@ -137,20 +183,21 @@ export function renderProjectToPrintHtml(project: Project, existingLayout?: Layo
   const layout = existingLayout ?? paginateProject(project);
   const ps = project.pageSettings;
   const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
+  const dividerColor = ps.printMonochrome ? '#262626' : '#94a3b8';
   const fontStack = resolveFontCss(project.textStyle.fontFamily);
 
   const pagesHtml = layout.pages
     .map((page) => {
       const headerHtml = ps.showHeaderTitle
-        ? `<div class="page-header" style="height:${layout.headerHeightMm}mm;border-bottom:0.7px solid #94a3b8;display:flex;justify-content:space-between;align-items:center;font-size:8pt;font-family:${fontStack};color:#0f172a;margin-bottom:1.5mm;">
+        ? `<div class="page-header" style="height:${layout.headerHeightMm}mm;border-bottom:0.6px solid ${dividerColor};display:flex;justify-content:space-between;align-items:center;font-size:8pt;font-family:${fontStack};color:#000000;margin-bottom:1.5mm;">
             <span style="font-weight:700;">${escapeHtml(project.title)}</span>
             <span>${escapeHtml(project.subject || 'Micro Notes · A4 Study Sheet')}</span>
           </div>`
         : '';
 
       const footerHtml = ps.showPageNumbers
-        ? `<div class="page-footer" style="height:${layout.footerHeightMm}mm;border-top:0.5px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center;font-size:7.5pt;font-family:${fontStack};color:#334155;margin-top:1.5mm;">
-            <span>Micro Notes Maker · A4 (210 × 297 mm)</span>
+        ? `<div class="page-footer" style="height:${layout.footerHeightMm}mm;border-top:0.5px solid ${dividerColor};display:flex;justify-content:space-between;align-items:center;font-size:7.5pt;font-family:${fontStack};color:#171717;margin-top:1.5mm;">
+            <span>Micro Notes · A4 (210 × 297 mm)</span>
             <span>Page ${page.pageNumber} of ${layout.totalPages}</span>
           </div>`
         : '';
@@ -159,15 +206,30 @@ export function renderProjectToPrintHtml(project: Project, existingLayout?: Layo
         .map((col, idx) => {
           const divider =
             ps.showColumnDividers && idx < page.columns.length - 1
-              ? `border-right: 0.6px solid #94a3b8; padding-right: ${ps.columnGapMm / 2}mm; margin-right: ${
+              ? `border-right: 0.6px solid ${dividerColor}; padding-right: ${ps.columnGapMm / 2}mm; margin-right: ${
                   ps.columnGapMm / 2
                 }mm;`
               : idx < page.columns.length - 1
                 ? `margin-right: ${ps.columnGapMm}mm;`
                 : '';
 
-          const blocksHtml = col.blocks.map((b) => renderBlockHtml(b, accent, ps.printMonochrome)).join('\n');
-          return `<div class="a4-col" style="width:${layout.columnWidthMm}mm;height:${layout.columnHeightMm}mm;overflow:hidden;box-sizing:content-box;${divider}">${blocksHtml}</div>`;
+          const contentHtml =
+            col.questionGroups && col.questionGroups.length > 0
+              ? col.questionGroups
+                  .map((g, gIdx) =>
+                    renderQuestionGroupHtml(
+                      g,
+                      gIdx,
+                      col.questionGroups.length,
+                      accent,
+                      ps.printMonochrome,
+                      ps.questionSpacingPx ?? 6
+                    )
+                  )
+                  .join('\n')
+              : col.blocks.map((b) => renderBlockHtml(b, accent, ps.printMonochrome)).join('\n');
+
+          return `<div class="a4-col" style="width:${layout.columnWidthMm}mm;height:${layout.columnHeightMm}mm;overflow:hidden;box-sizing:content-box;${divider}">${contentHtml}</div>`;
         })
         .join('\n');
 

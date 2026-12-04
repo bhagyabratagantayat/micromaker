@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { generateAnswerFromQuestion } from '@/lib/ai';
+import { generateAnswerFromQuestion, generateSpaceAwareMicroAnswer } from '@/lib/ai';
+import { getProject } from '@/lib/db';
 import { checkRateLimit } from '@/lib/security';
 
 const schema = z.object({
@@ -8,6 +9,9 @@ const schema = z.object({
   marks: z.number().int().min(1).max(100).default(8),
   subject: z.string().optional(),
   includeDiagramSuggestion: z.boolean().optional(),
+  projectId: z.string().optional(),
+  entryId: z.string().optional(),
+  spaceAware: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -21,11 +25,27 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || 'Invalid input' }, { status: 400 });
     }
+
+    if (parsed.data.spaceAware && parsed.data.projectId && parsed.data.entryId) {
+      const project = getProject(parsed.data.projectId);
+      const entry = project?.entries?.find((e) => e.id === parsed.data.entryId);
+      if (project && entry) {
+        const result = await generateSpaceAwareMicroAnswer({
+          project,
+          entry: { ...entry, questionText: parsed.data.questionText, marks: parsed.data.marks },
+        });
+        return NextResponse.json(result);
+      }
+    }
+
     const result = await generateAnswerFromQuestion(parsed.data);
     return NextResponse.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'AI generation failed';
-    const isConfigErr = msg.includes('API key') || msg.includes('not configured');
-    return NextResponse.json({ error: msg, code: isConfigErr ? 'AI_KEY_REQUIRED' : 'AI_ERROR' }, { status: isConfigErr ? 422 : 500 });
+    const isConfigErr = /api key|not configured/i.test(msg);
+    return NextResponse.json(
+      { error: msg, code: isConfigErr ? 'AI_KEY_REQUIRED' : 'AI_ERROR' },
+      { status: isConfigErr ? 422 : 500 }
+    );
   }
 }

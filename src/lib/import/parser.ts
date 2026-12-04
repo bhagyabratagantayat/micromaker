@@ -64,7 +64,15 @@ export function formatRawAnswerForNotes(raw: string): string {
     }
 
     const prev = out[out.length - 1];
-    if (prev === '' || isStructuralStart(line) || isAllCapsHeading(line) || isAllCapsHeading(prev)) {
+    const prevIsSectionHeading = /^(\d{1,2}\.\s+[A-Za-z]|#{1,3}\s+|Answer\s*:)/i.test(prev);
+    const lineLooksLikeSentence = line.length > 45 || /[.!?]$/.test(line);
+    if (
+      prev === '' ||
+      isStructuralStart(line) ||
+      isAllCapsHeading(line) ||
+      isAllCapsHeading(prev) ||
+      (prevIsSectionHeading && lineLooksLikeSentence)
+    ) {
       out.push(line);
     } else if (/^[A-Za-z0-9(]/.test(line) && !/[.!?]$/.test(prev) && prev.length < 75) {
       // Reflow soft-wrapped OCR/PDF line into its parent paragraph/bullet

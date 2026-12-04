@@ -1,5 +1,19 @@
 import { getAppSettings, getServerAISecrets } from '@/lib/db';
 import { formatRawAnswerForNotes } from '@/lib/import/parser';
+import { measureEntryRenderedHeight } from '@/lib/layout/domMeasure';
+import { computeColumnSpaceBudget } from '@/lib/layout/paginator';
+import { Project, QAEntry } from '@/types/micro-notes';
+
+export interface SpaceFitReport {
+  columnWidthPx: number;
+  columnHeightPx: number;
+  measuredHeightPx: number;
+  fits: boolean;
+  overflowPx: number;
+  iterations: number;
+  wordBudget: number;
+  spaceWarning: string | null;
+}
 
 export interface AIGenerationResult {
   mode: 'generate' | 'convert' | 'combine';
@@ -14,6 +28,7 @@ export interface AIGenerationResult {
   };
   needsReview: boolean;
   reviewNote: string;
+  spaceFit?: SpaceFitReport;
   stats?: {
     sourceCount?: number;
     commonPointsCount?: number;
@@ -309,6 +324,244 @@ export async function generateAnswerFromQuestion(input: {
     diagramSuggestion,
     needsReview: true,
     reviewNote,
+  };
+}
+
+/**
+ * Deterministic Space-Aware Micro-Notes Compactor:
+ * Condenses verbose prose to fit column budget while preserving formulas, definitions, headings, and key facts.
+ */
+export function compactAnswerToBudget(rawText: string, targetWordBudget: number): string {
+  const lines = formatRawAnswerForNotes(rawText)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const countWords = (arr: string[]) => arr.join(' ').split(/\s+/).filter(Boolean).length;
+  const isHeading = (l: string) =>
+    /^(\d{1,2}\.\s+[A-Za-z][^.!?\n]{1,65}|#{1,3}\s+.{1,75})$/.test(l) && l.split(/\s+/).length <= 10;
+  const isFormula = (l: string) =>
+    l.length < 90 && (/\s=\s/.test(l) || /^[A-Za-z0-9_]+\s*[=><≤≥]\s*[A-Za-z0-9_(\s/+*-]+/.test(l));
+
+  // Step 1: Trim filler phrasing while preserving formulas and technical nouns
+  let tightened = lines.map((line) => {
+    if (isFormula(line)) return line;
+    return line
+      .replace(
+        /\b(it is important to note that|in order to|basically|as a matter of fact|in addition to this|on the other hand|it can be observed that|as a result of this)\b,?\s*/gi,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  });
+
+  if (countWords(tightened) <= targetWordBudget) return tightened.join('\n');
+
+  // Step 2: Drop trailing Conclusion section if over budget while preserving Definition/Formulas/Working/Applications
+  const conclIdx = tightened.findIndex((l) => /^(\d{1,2}\.\s*)?conclusion\b/i.test(l));
+  if (conclIdx >= 0) {
+    tightened = tightened.slice(0, conclIdx);
+  }
+  if (countWords(tightened) <= targetWordBudget) return tightened.join('\n');
+
+  // Step 3: Compact long prose paragraphs to core first sentence, always preserving formulas and headings
+  tightened = tightened.map((l) => {
+    if (isHeading(l) || isFormula(l)) return l;
+    const sents = l.split(/(?<=[.!?])\s+/).filter(Boolean);
+    if (sents.length > 1) return sents[0];
+    return l;
+  });
+  if (countWords(tightened) <= targetWordBudget) return tightened.join('\n');
+
+  // Step 4: Group into (heading + body) sections so orphan headings are never emitted, and keep trailing formulas
+  const formulaLines = tightened.filter((l) => isFormula(l));
+  const formulaWords = countWords(formulaLines);
+  const nonFormulaBudget = Math.max(18, targetWordBudget - formulaWords);
+
+  interface SectionChunk {
+    heading?: string;
+    body: string[];
+  }
+  const chunks: SectionChunk[] = [];
+  let current: SectionChunk = { body: [] };
+  for (const l of tightened) {
+    if (isFormula(l)) continue; // handled via formula reservation + restoration
+    if (isHeading(l)) {
+      if (current.heading || current.body.length > 0) chunks.push(current);
+      current = { heading: l, body: [] };
+    } else {
+      current.body.push(l);
+    }
+  }
+  if (current.heading || current.body.length > 0) chunks.push(current);
+
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    if (chunk.body.length === 0) {
+      if (chunk.heading && chunk.heading.split(/\s+/).length > 5 && countWords([...out, chunk.heading]) <= nonFormulaBudget) {
+        out.push(chunk.heading);
+      }
+      continue;
+    }
+    const chunkLines: string[] = [];
+    if (chunk.heading) chunkLines.push(chunk.heading);
+
+    // Take up to 2 concise body/bullet lines per section while staying strictly inside nonFormulaBudget
+    let keptBody = 0;
+    for (const b of chunk.body) {
+      if (keptBody >= 2) break;
+      const candidate = [...out, ...chunkLines, b];
+      if (countWords(candidate) <= nonFormulaBudget || (out.length === 0 && keptBody === 0)) {
+        chunkLines.push(b);
+        keptBody++;
+      } else {
+        break;
+      }
+    }
+
+    if (keptBody > 0) {
+      out.push(...chunkLines);
+    }
+    if (countWords(out) >= nonFormulaBudget) break;
+  }
+
+  for (const f of formulaLines) {
+    if (!out.includes(f)) out.push(f);
+  }
+
+  return out.join('\n').trim();
+}
+
+/**
+ * 8-Step Space-Aware AI Micro-Answer Engine:
+ * Calculates exact column budget -> generates/condenses -> measures actual rendered Chrome DOM height ->
+ * iteratively shortens if needed until the atomic block fits inside its assigned A4 column.
+ */
+export async function generateSpaceAwareMicroAnswer(input: {
+  project: Project;
+  entry: QAEntry;
+  customGenerator?: (promptBudgetWords: number, attempt: number) => Promise<string>;
+}): Promise<AIGenerationResult> {
+  const { project, entry, customGenerator } = input;
+  const budget = computeColumnSpaceBudget(project, entry.id);
+  let targetWords = budget.wordBudget;
+  let answerText = '';
+  let provider = 'none';
+  let usedExternalLLM = false;
+
+  const buildSystemPrompt = () =>
+    [
+      'You are an academic micro-notes specialist creating ultra-compact, exam-ready 4-column A4 micro notes.',
+      'STRICT ACCURACY & SPACE RULES:',
+      '1. Never invent facts, textbook references, or unverified formulas.',
+      '2. Preserve important definitions, core concepts, technical keywords, formulas, symbols, and short examples.',
+      '3. Prefer short sentences, compact numbered headings ("1. Definition", "2. Principle"), and brief bullets ("a) ...").',
+      '4. Avoid filler phrases, repeated definitions, and long conclusions.',
+      `5. HARD BUDGET: Target approximately ${targetWords} words (max ${budget.maxLines} lines in narrow column).`,
+    ].join('\n');
+
+  const buildUserPrompt = (prevOverflowPx?: number) =>
+    [
+      project.subject ? `Subject: ${project.subject}` : '',
+      `Marks: ${entry.marks}`,
+      `Question: ${entry.questionText}`,
+      prevOverflowPx
+        ? `Previous draft exceeded column height by ${prevOverflowPx}px. Condense strictly to <= ${targetWords} words while preserving essential definitions, formulas, and key exam points.`
+        : `Column width: ${Math.round(budget.columnWidthPx)}px, available answer height: ${Math.round(
+            budget.availableAnswerHeightPx
+          )}px (~${budget.charsPerLine} chars/line, max ${budget.maxLines} lines).`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  let lastMeasured = {
+    renderedHeightPx: 0,
+    columnHeightPx: Math.round(budget.columnHeightPx),
+    columnWidthPx: Math.round(budget.columnWidthPx),
+    fits: false,
+    overflowPx: 0,
+    usedFallbackEstimate: false,
+  };
+  let iterations = 0;
+
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    iterations = attempt;
+    if (customGenerator) {
+      answerText = formatRawAnswerForNotes(await customGenerator(targetWords, attempt));
+      provider = 'space-aware-engine';
+      usedExternalLLM = false;
+    } else {
+      const secrets = getServerAISecrets();
+      const hasLLM = Boolean(
+        secrets.geminiApiKey ||
+          secrets.openaiApiKey ||
+          secrets.anthropicApiKey ||
+          process.env.OLLAMA_BASE_URL ||
+          getAppSettings().aiProvider === 'ollama'
+      );
+
+      if (hasLLM) {
+        const llm = await callConfiguredLLM(
+          buildSystemPrompt(),
+          buildUserPrompt(attempt > 1 ? lastMeasured.overflowPx : undefined)
+        );
+        if (!llm.ok) {
+          throw new Error(llm.error || 'AI provider failed.');
+        }
+        answerText = formatRawAnswerForNotes(llm.text);
+        provider = llm.provider;
+        usedExternalLLM = true;
+      } else if ((entry.answerRaw || entry.answerFormatted).trim().length > 0) {
+        // Condense existing source answer cleanly without fabricating facts
+        const src = attempt === 1 ? entry.answerRaw || entry.answerFormatted : answerText;
+        answerText = compactAnswerToBudget(src, targetWords);
+        provider = 'deterministic-space-compactor';
+        usedExternalLLM = false;
+      } else {
+        throw new Error(
+          'No external AI API key configured. Configure GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or Ollama in .env or Settings, or provide an existing answer.'
+        );
+      }
+    }
+
+    const candidateEntry: QAEntry = { ...entry, answerFormatted: answerText };
+    lastMeasured = await measureEntryRenderedHeight(project, candidateEntry);
+    if (lastMeasured.fits) {
+      break;
+    }
+
+    if (attempt < 4) {
+      const curWords = answerText.split(/\s+/).filter(Boolean).length;
+      const ratio = (lastMeasured.columnHeightPx / Math.max(1, lastMeasured.renderedHeightPx)) * 0.85;
+      targetWords = Math.max(25, Math.min(targetWords - 10, Math.floor(curWords * ratio)));
+    }
+  }
+
+  const spaceWarning = lastMeasured.fits
+    ? null
+    : `Answer exceeds column height by ${lastMeasured.overflowPx} px without dropping essential technical content. Shorten further or switch to Multi-Page mode.`;
+
+  return {
+    mode: 'generate',
+    provider,
+    usedExternalLLM,
+    answerFormatted: answerText,
+    needsReview: usedExternalLLM || !lastMeasured.fits,
+    reviewNote: spaceWarning
+      ? spaceWarning
+      : `Fitted cleanly to ${lastMeasured.renderedHeightPx}/${lastMeasured.columnHeightPx}px (${iterations} pass${
+          iterations === 1 ? '' : 'es'
+        }) via ${provider}.`,
+    spaceFit: {
+      columnWidthPx: lastMeasured.columnWidthPx,
+      columnHeightPx: lastMeasured.columnHeightPx,
+      measuredHeightPx: lastMeasured.renderedHeightPx,
+      fits: lastMeasured.fits,
+      overflowPx: lastMeasured.overflowPx,
+      iterations,
+      wordBudget: targetWords,
+      spaceWarning,
+    },
   };
 }
 

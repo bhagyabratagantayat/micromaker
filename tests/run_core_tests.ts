@@ -226,6 +226,8 @@ Used in onshore and offshore wind farms for utility electricity generation.
     title: 'PCAC4002 Verified Micro Notes',
     subject: 'PCAC4002 – Cloud and Application Development',
     templateId: 'compact-4col',
+    pageSettings: { layoutMode: 'flow', showHeaderTitle: true, showPageNumbers: true },
+    textStyle: { fontSize: 13, headingSize: 14 },
   });
   const allEntries = parsedItemsToEntries(testProject.id, cadParsed.items, 0);
   if (allEntries[0]) {

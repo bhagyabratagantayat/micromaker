@@ -2,12 +2,21 @@ export type ColumnCount = 1 | 2 | 3 | 4;
 export type TextAlignMode = 'left' | 'justify' | 'center';
 export type FontFamilyId = 'times' | 'inter' | 'georgia' | 'mono' | 'arial';
 
+export type LayoutMode = 'strict-single-page' | 'multi-page' | 'flow';
+
 export interface PageSettings {
   paperSize: 'A4';
   widthMm: number; // 210
   heightMm: number; // 297
   orientation: 'portrait';
   columns: ColumnCount;
+  layoutMode: LayoutMode;
+  packShortQuestions: boolean;
+  maxQuestionsPerColumn: 1 | 2;
+  minFontSizePt: number;
+  questionSpacingPx: number;
+  answerSpacingPx: number;
+  showHiddenQuestions: boolean;
   columnGapMm: number;
   showColumnDividers: boolean;
   showGrid: boolean;

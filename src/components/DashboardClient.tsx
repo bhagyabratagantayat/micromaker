@@ -635,7 +635,7 @@ export function DashboardClient({
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                         <span className="text-[11px] text-slate-400">
-                          {new Date(p.updatedAt).toLocaleDateString()}
+                          {(p.updatedAt || '').slice(0, 10)}
                         </span>
                         <Link
                           href={`/editor/${p.id}`}
@@ -875,7 +875,7 @@ export function DashboardClient({
                       <div className="text-sm font-bold text-slate-900 truncate">{ex.fileName}</div>
                       <div className="text-xs text-slate-500">
                         {ex.projectTitle} · {ex.pageCount} pages · {Math.round(ex.fileSize / 1024)} KB ·{' '}
-                        {new Date(ex.createdAt).toLocaleString()}
+                        {(ex.createdAt || '').slice(0, 16).replace('T', ' ')} UTC
                       </div>
                     </div>
                     <div className="flex gap-2 shrink-0">

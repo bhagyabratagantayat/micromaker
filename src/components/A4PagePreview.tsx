@@ -6,6 +6,7 @@ import {
   LayoutResult,
   MM_TO_PX,
   PackedPage,
+  QuestionGroup,
   resolveFontCss,
 } from '@/lib/layout/paginator';
 import { Project } from '@/types/micro-notes';
@@ -22,7 +23,7 @@ interface A4PagePreviewProps {
   project: Project;
   layout: LayoutResult;
   page: PackedPage;
-  zoom: number; // e.g. 0.5, 0.75, 1, 1.25, 1.5
+  zoom: number;
   selectedEntryId: string | null;
   onSelectEntry?: (entryId: string) => void;
   onDragEntryOffset?: (entryId: string, dx: number, dy: number) => void;
@@ -67,7 +68,11 @@ export function A4PagePreview({
       const snap = project.pageSettings.snapToGrid ? 4 : 1;
       const nx = Math.round((dragRef.current.origX + deltaX) / snap) * snap;
       const ny = Math.round((dragRef.current.origY + deltaY) / snap) * snap;
-      onDragEntryOffset(dragRef.current.entryId, Math.max(-40, Math.min(40, nx)), Math.max(-40, Math.min(40, ny)));
+      onDragEntryOffset(
+        dragRef.current.entryId,
+        Math.max(-40, Math.min(40, nx)),
+        Math.max(-40, Math.min(40, ny))
+      );
     };
     const handleUp = () => {
       dragRef.current = null;
@@ -77,13 +82,16 @@ export function A4PagePreview({
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
   };
+
   const ps = project.pageSettings;
   const baseWidthPx = ps.widthMm * MM_TO_PX;
   const baseHeightPx = ps.heightMm * MM_TO_PX;
   const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
+  const dividerColor = ps.printMonochrome ? '#262626' : '#94a3b8';
+  const borderNeutral = ps.printMonochrome ? '#262626' : '#cbd5e1';
   const headerFont = resolveFontCss(project.textStyle.fontFamily);
 
-  const renderBlock = (block: LayoutBlock) => {
+  const renderBlock = (block: LayoutBlock, insideGroupedSection: boolean) => {
     const s = block.style;
     const isSelected = selectedEntryId === block.entryId;
     const fontCss = resolveFontCss(s.fontFamily);
@@ -93,8 +101,9 @@ export function A4PagePreview({
       fontSize: `${s.fontSizePt}pt`,
       lineHeight: s.lineHeight,
       letterSpacing: `${s.letterSpacing}px`,
-      color: s.textColor,
-      backgroundColor: s.highlightColor !== 'transparent' ? s.highlightColor : undefined,
+      color: ps.printMonochrome ? '#000000' : s.textColor,
+      backgroundColor:
+        !ps.printMonochrome && s.highlightColor !== 'transparent' ? s.highlightColor : undefined,
       textAlign: s.textAlign,
       padding: `${s.paddingPx}px`,
       margin: `${s.marginPx}px 0 ${s.paragraphSpacing}px 0`,
@@ -104,19 +113,20 @@ export function A4PagePreview({
       transform: s.offsetX || s.offsetY ? `translate(${s.offsetX}px, ${s.offsetY}px)` : undefined,
       wordWrap: 'break-word',
       overflowWrap: 'anywhere',
-      wordBreak: 'break-word',
-      hyphens: 'auto',
+      wordBreak: 'normal',
       cursor: isSelected && onDragEntryOffset ? 'move' : onSelectEntry ? 'pointer' : 'default',
-      outline: isSelected ? '1.5px solid #2563EB' : undefined,
-      outlineOffset: isSelected ? '1px' : undefined,
-      borderRadius: isSelected ? '2px' : undefined,
+      // Only outline individual blocks in legacy ungrouped flow mode; never draw blue boxes across monochrome sections
+      outline: !insideGroupedSection && isSelected ? '1px dashed #525252' : undefined,
+      outlineOffset: !insideGroupedSection && isSelected ? '1px' : undefined,
     };
 
-    const dragProps = {
-      onClick: () => onSelectEntry?.(block.entryId),
-      onPointerDown: (ev: React.PointerEvent<HTMLDivElement>) =>
-        startBlockDrag(ev, block.entryId, s.offsetX, s.offsetY),
-    };
+    const dragProps = insideGroupedSection
+      ? {}
+      : {
+          onClick: () => onSelectEntry?.(block.entryId),
+          onPointerDown: (ev: React.PointerEvent<HTMLDivElement>) =>
+            startBlockDrag(ev, block.entryId, s.offsetX, s.offsetY),
+        };
 
     if (block.kind === 'question-header') {
       return (
@@ -125,9 +135,8 @@ export function A4PagePreview({
           {...dragProps}
           style={{
             ...commonStyle,
-            borderTop: `1px solid ${accent}`,
-            paddingTop: '3px',
-            marginTop: '2px',
+            paddingTop: '2px',
+            marginTop: 0,
           }}
         >
           {block.moduleName && (
@@ -136,7 +145,7 @@ export function A4PagePreview({
                 fontSize: `${Math.max(7, s.fontSizePt * 0.85)}pt`,
                 fontWeight: 700,
                 textTransform: 'uppercase',
-                letterSpacing: '0.4px',
+                letterSpacing: '0.3px',
                 color: accent,
                 marginBottom: '1.5px',
               }}
@@ -162,11 +171,11 @@ export function A4PagePreview({
           <div style={{ fontWeight: 700, lineHeight: 1.22 }}>{block.text}</div>
           <div
             style={{
-              fontSize: `${Math.max(7, s.fontSizePt * 0.88)}pt`,
-              marginTop: '1.5px',
+              fontSize: `${Math.max(7, s.fontSizePt * 0.9)}pt`,
+              marginTop: '2px',
               display: 'flex',
               justifyContent: 'space-between',
-              borderBottom: '0.6px solid #cbd5e1',
+              borderBottom: `0.6px solid ${borderNeutral}`,
               paddingBottom: '1.5px',
             }}
           >
@@ -183,14 +192,14 @@ export function A4PagePreview({
       return (
         <div
           key={block.id}
-          onClick={() => onSelectEntry?.(block.entryId)}
+          {...dragProps}
           style={{
             fontFamily: fontCss,
             fontSize: `${Math.max(7, s.fontSizePt * 0.88)}pt`,
             fontWeight: 700,
             fontStyle: 'italic',
             color: accent,
-            borderBottom: '0.5px solid #cbd5e1',
+            borderBottom: `0.5px solid ${borderNeutral}`,
             marginBottom: '3px',
             paddingBottom: '1px',
             cursor: onSelectEntry ? 'pointer' : 'default',
@@ -205,13 +214,13 @@ export function A4PagePreview({
       return (
         <div
           key={block.id}
-          onClick={() => onSelectEntry?.(block.entryId)}
+          {...dragProps}
           style={{
             ...commonStyle,
             fontWeight: 700,
             color: accent,
             marginTop: `${Math.max(2, s.paragraphSpacing + 1)}px`,
-            marginBottom: '1.5px',
+            marginBottom: '1px',
           }}
         >
           {block.text}
@@ -223,13 +232,13 @@ export function A4PagePreview({
       return (
         <div
           key={block.id}
-          onClick={() => onSelectEntry?.(block.entryId)}
+          {...dragProps}
           style={{
             ...commonStyle,
             fontWeight: 600,
             padding: '2px 4px',
             borderLeft: `1.5px solid ${accent}`,
-            backgroundColor: ps.printMonochrome ? '#f8fafc' : '#eff6ff',
+            backgroundColor: ps.printMonochrome ? '#ffffff' : '#eff6ff',
           }}
         >
           {block.text}
@@ -241,7 +250,7 @@ export function A4PagePreview({
       return (
         <div
           key={block.id}
-          onClick={() => onSelectEntry?.(block.entryId)}
+          {...dragProps}
           style={{
             ...commonStyle,
             paddingLeft: `${s.paddingPx + 5}px`,
@@ -259,15 +268,13 @@ export function A4PagePreview({
       return (
         <div
           key={block.id}
-          onClick={() => onSelectEntry?.(block.entryId)}
+          {...dragProps}
           style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems,
             margin: '4px 0',
             transform: `translate(${d.offsetX || 0}px, ${d.offsetY || 0}px)`,
-            cursor: onSelectEntry ? 'pointer' : 'default',
-            outline: isSelected ? '1.5px solid #2563EB' : undefined,
           }}
         >
           {d.type === 'svg' && d.svgMarkup ? (
@@ -281,7 +288,7 @@ export function A4PagePreview({
                 height: 'auto',
                 maxHeight: '220px',
                 objectFit: 'contain',
-                border: '0.5px solid #cbd5e1',
+                border: `0.5px solid ${borderNeutral}`,
               }}
             />
           ) : null}
@@ -303,8 +310,32 @@ export function A4PagePreview({
     }
 
     return (
-      <div key={block.id} onClick={() => onSelectEntry?.(block.entryId)} style={commonStyle}>
+      <div key={block.id} {...dragProps} style={commonStyle}>
         {block.text}
+      </div>
+    );
+  };
+
+  const renderQuestionGroup = (group: QuestionGroup, gIdx: number, totalGroups: number) => {
+    const isSelected = selectedEntryId === group.entryId;
+    const firstStyle = group.blocks[0]?.style;
+    return (
+      <div
+        key={group.entryId}
+        onClick={() => onSelectEntry?.(group.entryId)}
+        onPointerDown={(ev) => {
+          if (firstStyle) startBlockDrag(ev, group.entryId, firstStyle.offsetX, firstStyle.offsetY);
+        }}
+        style={{
+          borderTop: gIdx > 0 ? `0.75px solid ${ps.printMonochrome ? '#171717' : '#94a3b8'}` : undefined,
+          paddingTop: gIdx > 0 ? '4px' : undefined,
+          marginBottom: gIdx < totalGroups - 1 ? `${ps.questionSpacingPx ?? 6}px` : undefined,
+          outline: isSelected ? '1px dashed #525252' : undefined,
+          outlineOffset: isSelected ? '1px' : undefined,
+          cursor: isSelected && onDragEntryOffset ? 'move' : onSelectEntry ? 'pointer' : 'default',
+        }}
+      >
+        {group.blocks.map((b) => renderBlock(b, true))}
       </div>
     );
   };
@@ -317,7 +348,7 @@ export function A4PagePreview({
         position: 'relative',
         flexShrink: 0,
       }}
-      className="shadow-lg ring-1 ring-slate-300 bg-white transition-all duration-150"
+      className="ring-1 ring-neutral-300 bg-white transition-all duration-150"
     >
       <div
         style={{
@@ -332,7 +363,7 @@ export function A4PagePreview({
           flexDirection: 'column',
           position: 'relative',
           backgroundImage: ps.showGrid
-            ? 'linear-gradient(to right, rgba(37,99,235,0.09) 1px, transparent 1px), linear-gradient(to bottom, rgba(37,99,235,0.09) 1px, transparent 1px)'
+            ? 'linear-gradient(to right, rgba(0,0,0,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(0,0,0,0.08) 1px, transparent 1px)'
             : undefined,
           backgroundSize: ps.showGrid ? '5mm 5mm' : undefined,
         }}
@@ -341,13 +372,13 @@ export function A4PagePreview({
           <div
             style={{
               height: `${layout.headerHeightMm}mm`,
-              borderBottom: '0.7px solid #94a3b8',
+              borderBottom: `0.6px solid ${dividerColor}`,
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               fontSize: '8pt',
               fontFamily: headerFont,
-              color: '#0f172a',
+              color: '#000000',
               marginBottom: '1.5mm',
               flexShrink: 0,
             }}
@@ -372,7 +403,7 @@ export function A4PagePreview({
             const dividerStyle: React.CSSProperties =
               ps.showColumnDividers && hasRight
                 ? {
-                    borderRight: '0.6px solid #94a3b8',
+                    borderRight: `0.6px solid ${dividerColor}`,
                     paddingRight: `${ps.columnGapMm / 2}mm`,
                     marginRight: `${ps.columnGapMm / 2}mm`,
                   }
@@ -391,7 +422,9 @@ export function A4PagePreview({
                   ...dividerStyle,
                 }}
               >
-                {col.blocks.map(renderBlock)}
+                {col.questionGroups && col.questionGroups.length > 0
+                  ? col.questionGroups.map((g, gIdx) => renderQuestionGroup(g, gIdx, col.questionGroups.length))
+                  : col.blocks.map((b) => renderBlock(b, false))}
               </div>
             );
           })}
@@ -401,18 +434,18 @@ export function A4PagePreview({
           <div
             style={{
               height: `${layout.footerHeightMm}mm`,
-              borderTop: '0.5px solid #cbd5e1',
+              borderTop: `0.5px solid ${dividerColor}`,
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               fontSize: '7.5pt',
               fontFamily: headerFont,
-              color: '#334155',
+              color: '#171717',
               marginTop: '1.5mm',
               flexShrink: 0,
             }}
           >
-            <span>Micro Notes Maker · A4 (210 × 297 mm)</span>
+            <span>Micro Notes · A4 (210 × 297 mm)</span>
             <span>
               Page {page.pageNumber} of {layout.totalPages}
             </span>
