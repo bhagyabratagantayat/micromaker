@@ -7,8 +7,8 @@ const createSchema = z.object({
   subject: z.string().max(200).optional(),
   templateId: z.string().max(64).optional(),
   entries: z.array(z.any()).optional(),
-  pageSettings: z.record(z.any()).optional(),
-  textStyle: z.record(z.any()).optional(),
+  pageSettings: z.record(z.string(), z.any()).optional(),
+  textStyle: z.record(z.string(), z.any()).optional(),
 });
 
 export async function GET() {

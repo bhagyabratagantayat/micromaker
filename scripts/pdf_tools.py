@@ -24,7 +24,7 @@ from PIL import Image, ImageOps
 TESSERACT_BIN = os.environ.get("TESSERACT_BIN", "tesseract")
 
 
-def run_tesseract_tsv(img: Image.Image, psm: int = 6) -> Tuple[str, float]:
+def run_tesseract_tsv(img: Image.Image, psm: int = 6, lang: str = "eng+hin") -> Tuple[str, float]:
     """Run Tesseract OCR on a PIL Image and return (text, mean_confidence)."""
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         tmp_path = tmp.name
@@ -41,13 +41,13 @@ def run_tesseract_tsv(img: Image.Image, psm: int = 6) -> Tuple[str, float]:
 
         # Get TSV for confidence + structured text
         tsv_proc = subprocess.run(
-            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", "eng", "tsv"],
+            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", lang, "tsv"],
             capture_output=True,
             text=True,
             timeout=120,
         )
         txt_proc = subprocess.run(
-            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", "eng"],
+            [TESSERACT_BIN, tmp_path, "stdout", "--psm", str(psm), "-l", lang],
             capture_output=True,
             text=True,
             timeout=120,
@@ -136,11 +136,11 @@ def detect_column_slices(img: Image.Image) -> List[Tuple[int, int]]:
     return [(0, w)]
 
 
-def ocr_pil_image(img: Image.Image) -> Dict[str, Any]:
+def ocr_pil_image(img: Image.Image, lang: str = "eng+hin") -> Dict[str, Any]:
     """Run column-aware OCR on a PIL Image."""
     slices = detect_column_slices(img)
     if len(slices) == 1:
-        text, conf = run_tesseract_tsv(img, psm=3)
+        text, conf = run_tesseract_tsv(img, psm=3, lang=lang)
         return {
             "text": text,
             "confidence": conf,
@@ -152,7 +152,7 @@ def ocr_pil_image(img: Image.Image) -> Dict[str, Any]:
     confs: List[float] = []
     for x0, x1 in slices:
         col_img = img.crop((x0, 0, x1, img.height))
-        t, c = run_tesseract_tsv(col_img, psm=6)
+        t, c = run_tesseract_tsv(col_img, psm=6, lang=lang)
         if t:
             col_texts.append(t)
             confs.append(c)
@@ -167,14 +167,26 @@ def ocr_pil_image(img: Image.Image) -> Dict[str, Any]:
     }
 
 
-def cmd_extract_pdf(pdf_path: str) -> Dict[str, Any]:
-    doc = pymupdf.open(pdf_path)
+def cmd_extract_pdf(pdf_path: str, lang: str = "eng+hin") -> Dict[str, Any]:
+    try:
+        doc = pymupdf.open(pdf_path)
+    except Exception as exc:
+        raise ValueError(f"Corrupted or unreadable PDF file: {exc}") from exc
+
+    if doc.needs_pass:
+        raise ValueError("PDF is password-protected. Please unlock the PDF before importing.")
+    if len(doc) == 0:
+        raise ValueError("PDF contains zero pages.")
+
     pages_out: List[Dict[str, Any]] = []
     ocr_pages = 0
     for idx, page in enumerate(doc):
         raw_text = (page.get_text("text") or "").strip()
         rect = page.rect
-        if len(raw_text) >= 40:
+        page_images = page.get_images()
+        # Mixed text + scanned image pages (e.g. sparse watermark/header < 180 chars + embedded image) get OCR too
+        is_mixed_needs_ocr = len(page_images) > 0 and len(raw_text) < 180
+        if len(raw_text) >= 40 and not is_mixed_needs_ocr:
             pages_out.append(
                 {
                     "pageNumber": idx + 1,
@@ -190,12 +202,15 @@ def cmd_extract_pdf(pdf_path: str) -> Dict[str, Any]:
             ocr_pages += 1
             pix = page.get_pixmap(dpi=300)
             img = Image.open(io.BytesIO(pix.tobytes("png")))
-            ocr_res = ocr_pil_image(img)
+            ocr_res = ocr_pil_image(img, lang=lang)
+            combined_text = ocr_res["text"]
+            if is_mixed_needs_ocr and raw_text and raw_text not in combined_text:
+                combined_text = f"{raw_text}\n\n{combined_text}".strip()
             pages_out.append(
                 {
                     "pageNumber": idx + 1,
                     "mode": "ocr",
-                    "text": ocr_res["text"],
+                    "text": combined_text,
                     "columns": ocr_res["columns"],
                     "confidence": ocr_res["confidence"],
                     "columnsDetected": ocr_res["columnsDetected"],
@@ -208,18 +223,20 @@ def cmd_extract_pdf(pdf_path: str) -> Dict[str, Any]:
         "fileName": os.path.basename(pdf_path),
         "pageCount": len(doc),
         "ocrPages": ocr_pages,
+        "lang": lang,
         "pages": pages_out,
     }
 
 
-def cmd_ocr_image(img_path: str) -> Dict[str, Any]:
+def cmd_ocr_image(img_path: str, lang: str = "eng+hin") -> Dict[str, Any]:
     with Image.open(img_path) as img:
         rgb = img.convert("RGB")
-        res = ocr_pil_image(rgb)
+        res = ocr_pil_image(rgb, lang=lang)
         return {
             "fileName": os.path.basename(img_path),
             "width": rgb.width,
             "height": rgb.height,
+            "lang": lang,
             **res,
         }
 
@@ -307,9 +324,11 @@ def main():
     cmd = sys.argv[1]
     try:
         if cmd == "extract-pdf":
-            res = cmd_extract_pdf(sys.argv[2])
+            lang = sys.argv[3] if len(sys.argv) > 3 else "eng+hin"
+            res = cmd_extract_pdf(sys.argv[2], lang)
         elif cmd == "ocr-image":
-            res = cmd_ocr_image(sys.argv[2])
+            lang = sys.argv[3] if len(sys.argv) > 3 else "eng+hin"
+            res = cmd_ocr_image(sys.argv[2], lang)
         elif cmd == "render-png":
             pdf_path = sys.argv[2]
             out_dir = sys.argv[3]

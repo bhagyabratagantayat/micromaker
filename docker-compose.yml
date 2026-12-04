@@ -1,0 +1,18 @@
+services:
+  micromaker:
+    build: .
+    container_name: micro-notes-maker
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - SQLITE_PATH=/app/data/micromaker.db
+      - CHROME_PATH=/usr/bin/chromium
+      - PYTHON_BIN=python3
+      - TESSERACT_BIN=tesseract
+    volumes:
+      - ./data:/app/data
+      - ./storage:/app/storage

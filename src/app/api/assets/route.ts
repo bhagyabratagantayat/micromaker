@@ -3,7 +3,7 @@ import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
 import { recordAsset } from '@/lib/db';
-import { validateUploadedFile } from '@/lib/security';
+import { sanitizeFileName, sanitizeSvgMarkup, validateUploadedFile } from '@/lib/security';
 
 const ASSETS_DIR = path.join(process.cwd(), 'storage', 'assets');
 const ALLOWED_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg'];
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
     if (!file || !projectId) {
       return NextResponse.json({ error: 'file and projectId are required' }, { status: 400 });
     }
-    const validation = validateUploadedFile(file, ALLOWED_IMAGE_EXTS);
+    const validation = await validateUploadedFile(file, ALLOWED_IMAGE_EXTS);
     if (!validation.ok) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
@@ -25,8 +25,11 @@ export async function POST(req: NextRequest) {
     const assetId = uuidv4();
     const fileName = `${assetId}${validation.ext}`;
     const filePath = path.join(ASSETS_DIR, fileName);
-    const buf = Buffer.from(await file.arrayBuffer());
-    fs.writeFileSync(filePath, buf);
+    const outBuffer =
+      validation.ext === '.svg'
+        ? Buffer.from(sanitizeSvgMarkup(validation.buffer.toString('utf8')), 'utf8')
+        : validation.buffer;
+    fs.writeFileSync(filePath, outBuffer);
 
     const mimeMap: Record<string, string> = {
       '.png': 'image/png',
@@ -36,10 +39,11 @@ export async function POST(req: NextRequest) {
       '.svg': 'image/svg+xml',
     };
 
+    const safeOriginal = sanitizeFileName(file.name);
     recordAsset({
       id: assetId,
       projectId,
-      filename: file.name,
+      filename: safeOriginal,
       mimeType: mimeMap[validation.ext] || 'image/png',
       filePath,
     });
@@ -47,7 +51,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       assetId,
       url: `/api/assets/${assetId}`,
-      filename: file.name,
+      filename: safeOriginal,
     });
   } catch (err) {
     return NextResponse.json(

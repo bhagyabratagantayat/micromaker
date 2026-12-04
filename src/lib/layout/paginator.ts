@@ -78,16 +78,16 @@ export interface LayoutResult {
 export function resolveFontCss(family: FontFamilyId): string {
   switch (family) {
     case 'times':
-      return "'Times New Roman', Times, 'Liberation Serif', Georgia, serif";
+      return "'Times New Roman', Times, 'Liberation Serif', 'Kohinoor Devanagari', 'Devanagari Sangam MN', Georgia, serif";
     case 'georgia':
-      return "Georgia, 'Times New Roman', serif";
+      return "Georgia, 'Times New Roman', 'Kohinoor Devanagari', 'Devanagari Sangam MN', serif";
     case 'mono':
-      return "'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
+      return "'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Kohinoor Devanagari', monospace";
     case 'arial':
-      return 'Arial, Helvetica, sans-serif';
+      return "Arial, Helvetica, 'Kohinoor Devanagari', 'Devanagari Sangam MN', sans-serif";
     case 'inter':
     default:
-      return "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+      return "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Kohinoor Devanagari', 'Devanagari Sangam MN', sans-serif";
   }
 }
 
@@ -441,20 +441,19 @@ export function paginateProject(project: Project): LayoutResult {
   const contentHeightMm = Math.max(
     80,
     ps.heightMm -
-      ps.marginTopMm -
-      ps.marginBottomMm -
-      headerHeightMm -
-      footerHeightMm -
-      headerGapMm -
-      footerGapMm
+    ps.marginTopMm -
+    ps.marginBottomMm -
+    headerHeightMm -
+    footerHeightMm -
+    headerGapMm -
+    footerGapMm
   );
 
   const columnsCount = Math.min(4, Math.max(1, ps.columns)) as 1 | 2 | 3 | 4;
   const gapTotalMm = (columnsCount - 1) * ps.columnGapMm;
   const columnWidthMm = (contentWidthMm - gapTotalMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const fillRatio = project.textStyle.fontSize >= 20 ? 0.88 : 0.96;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * fillRatio; // zero column overflow across 7-24pt
+  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.92; // clean bottom breathing room across 7-24pt
 
   // Build flat stream of atomic blocks, splitting only oversized paragraphs
   const allBlocks: LayoutBlock[] = [];

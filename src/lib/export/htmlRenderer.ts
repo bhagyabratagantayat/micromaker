@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { getAssetById } from '@/lib/db';
 import { LayoutBlock, LayoutResult, paginateProject, resolveFontCss } from '@/lib/layout/paginator';
+import { sanitizeSvgMarkup } from '@/lib/security';
 import { Project } from '@/types/micro-notes';
 
 function escapeHtml(text: string): string {
@@ -110,7 +111,7 @@ function renderBlockHtml(block: LayoutBlock, accentColor: string, printMonochrom
     const wPct = Math.min(100, Math.max(30, d.widthPercent || 85));
     const visual =
       d.type === 'svg' && d.svgMarkup
-        ? `<div style="width:${wPct}%;">${d.svgMarkup}</div>`
+        ? `<div style="width:${wPct}%;">${sanitizeSvgMarkup(d.svgMarkup)}</div>`
         : d.url
           ? `<img src="${escapeHtml(resolveDiagramSrc(d.url))}" style="width:${wPct}%;height:auto;max-height:220px;object-fit:contain;border:0.5px solid #cbd5e1;" alt="${escapeHtml(
               d.caption || 'Diagram'

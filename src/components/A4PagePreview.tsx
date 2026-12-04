@@ -10,6 +10,14 @@ import {
 } from '@/lib/layout/paginator';
 import { Project } from '@/types/micro-notes';
 
+function sanitizeClientSvg(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, 'blocked:');
+}
+
 interface A4PagePreviewProps {
   project: Project;
   layout: LayoutResult;
@@ -263,7 +271,7 @@ export function A4PagePreview({
           }}
         >
           {d.type === 'svg' && d.svgMarkup ? (
-            <div style={{ width: `${wPct}%` }} dangerouslySetInnerHTML={{ __html: d.svgMarkup }} />
+            <div style={{ width: `${wPct}%` }} dangerouslySetInnerHTML={{ __html: sanitizeClientSvg(d.svgMarkup) }} />
           ) : d.url ? (
             <img
               src={d.url}

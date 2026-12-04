@@ -36,6 +36,40 @@ function getMarksGuide(marks: number): string {
   return MARKS_GUIDANCE[closest];
 }
 
+function formatProviderHttpError(provider: string, status: number, body: string): Error {
+  if (status === 401 || status === 403) {
+    return new Error(`${provider} authentication failed (${status}): verify your API key.`);
+  }
+  if (status === 429) {
+    return new Error(`${provider} rate limit or quota exceeded (429). Retry shortly.`);
+  }
+  if (status === 404) {
+    return new Error(`${provider} model or endpoint not found (404). Check model name.`);
+  }
+  return new Error(`${provider} API error (${status}): ${body.slice(0, 160)}`);
+}
+
+async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(45000) });
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network error contacting AI provider');
+}
+
 async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Promise<{
   ok: boolean;
   provider: string;
@@ -52,7 +86,7 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent?key=${encodeURIComponent(secrets.geminiApiKey)}`;
-    const res = await fetch(url, {
+    const res = await fetchWithRetry(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -60,11 +94,9 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: { temperature: 0.25, maxOutputTokens: 2048 },
       }),
-      signal: AbortSignal.timeout(45000),
     });
     if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`Gemini API ${res.status}: ${errTxt.slice(0, 220)}`);
+      throw formatProviderHttpError('Gemini', res.status, await res.text());
     }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -77,7 +109,7 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
     if (!secrets.openaiApiKey) return null;
     const model = settings.aiModel || process.env.OPENAI_MODEL || 'gpt-4o-mini';
     const base = secrets.openaiBaseUrl.replace(/\/$/, '');
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await fetchWithRetry(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -91,11 +123,9 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
           { role: 'user', content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(45000),
     });
     if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`OpenAI API ${res.status}: ${errTxt.slice(0, 220)}`);
+      throw formatProviderHttpError('OpenAI', res.status, await res.text());
     }
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
@@ -107,7 +137,7 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
   const tryAnthropic = async () => {
     if (!secrets.anthropicApiKey) return null;
     const model = settings.aiModel || process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-latest';
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await fetchWithRetry('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -121,11 +151,9 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
-      signal: AbortSignal.timeout(45000),
     });
     if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`Anthropic API ${res.status}: ${errTxt.slice(0, 220)}`);
+      throw formatProviderHttpError('Anthropic', res.status, await res.text());
     }
     const data = (await res.json()) as {
       content?: Array<{ text?: string }>;
@@ -138,7 +166,7 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
     if (preferred !== 'ollama' && !process.env.OLLAMA_BASE_URL) return null;
     const model = settings.aiModel || process.env.OLLAMA_MODEL || 'llama3.1';
     const base = secrets.ollamaBaseUrl.replace(/\/$/, '');
-    const res = await fetch(`${base}/api/chat`, {
+    const res = await fetchWithRetry(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -149,9 +177,10 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
           { role: 'user', content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(45000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      throw formatProviderHttpError('Ollama', res.status, await res.text());
+    }
     const data = (await res.json()) as { message?: { content?: string } };
     const text = data.message?.content?.trim() ?? '';
     return { ok: Boolean(text), provider: `ollama:${model}`, text };
@@ -185,7 +214,35 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
     error:
       errors.length > 0
         ? errors.join(' | ')
-        : 'No external AI API key configured. Configure GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY in .env or Settings.',
+        : 'No external AI API key configured. Configure GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or Ollama in .env or Settings.',
+  };
+}
+
+export async function testAIConfiguration(): Promise<{
+  ok: boolean;
+  provider: string;
+  latencyMs: number;
+  message: string;
+}> {
+  const started = Date.now();
+  const res = await callConfiguredLLM(
+    'Reply with the single word OK.',
+    'Connection test: reply OK.'
+  );
+  const latencyMs = Date.now() - started;
+  if (!res.ok) {
+    return {
+      ok: false,
+      provider: res.provider,
+      latencyMs,
+      message: res.error || 'No configured AI provider reachable.',
+    };
+  }
+  return {
+    ok: true,
+    provider: res.provider,
+    latencyMs,
+    message: `Connected cleanly to ${res.provider} (${latencyMs} ms).`,
   };
 }
 

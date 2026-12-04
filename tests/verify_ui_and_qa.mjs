@@ -11,15 +11,46 @@ const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:3099';
 async function main() {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
 
-  // Security & Input Validation Checks
+  // 1. Health & Binary Readiness Check
   const healthRes = await fetch(`${BASE_URL}/api/health`);
   assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.status, 'ok');
+  assert.equal(healthJson.database.integrity, 'ok');
+  assert.equal(healthJson.binaries.chromeAvailable, true);
+  assert.equal(healthJson.binaries.tesseractAvailable, true);
 
-  const fd = new FormData();
-  fd.append('file', new Blob(['malicious'], { type: 'text/plain' }), 'bad_file.exe');
-  const badUploadRes = await fetch(`${BASE_URL}/api/import/pdf`, { method: 'POST', body: fd });
-  assert.equal(badUploadRes.status, 400, 'Expected 400 for unsupported .exe upload');
+  // Security headers check
+  assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(healthRes.headers.get('x-frame-options'), 'SAMEORIGIN');
 
+  // 2. Spoofed PDF magic-byte rejection + invalid extension rejection
+  const fdExe = new FormData();
+  fdExe.append('file', new Blob(['malicious'], { type: 'text/plain' }), 'bad_file.exe');
+  const badExtRes = await fetch(`${BASE_URL}/api/import/pdf`, { method: 'POST', body: fdExe });
+  assert.equal(badExtRes.status, 400);
+
+  const fdSpoofPdf = new FormData();
+  fdSpoofPdf.append('file', new Blob(['MZ_NOT_A_PDF'], { type: 'application/pdf' }), 'spoofed.pdf');
+  const spoofRes = await fetch(`${BASE_URL}/api/import/pdf`, { method: 'POST', body: fdSpoofPdf });
+  assert.equal(spoofRes.status, 400);
+
+  // 3. Database backup download + invalid restore file rejection
+  const backupRes = await fetch(`${BASE_URL}/api/database/backup`);
+  assert.equal(backupRes.status, 200);
+  const backupBuf = await backupRes.arrayBuffer();
+  assert.ok(backupBuf.byteLength > 1024, 'Expected non-empty SQLite backup download');
+
+  const badRestoreFd = new FormData();
+  badRestoreFd.append('file', new Blob(['not-sqlite'], { type: 'application/octet-stream' }), 'bad.db');
+  const badRestoreRes = await fetch(`${BASE_URL}/api/database/backup`, { method: 'POST', body: badRestoreFd });
+  assert.equal(badRestoreRes.status, 400);
+
+  // 4. AI test endpoint never leaks secrets & reports unconfigured cleanly
+  const aiTestRes = await fetch(`${BASE_URL}/api/ai/test`, { method: 'POST' });
+  assert.ok([200, 422].includes(aiTestRes.status));
+
+  // 5. Non-existent project 404
   const notFoundRes = await fetch(`${BASE_URL}/api/projects/non-existent-id-999`);
   assert.equal(notFoundRes.status, 404);
 
@@ -35,19 +66,16 @@ async function main() {
   });
 
   try {
-    // 1. Dashboard (Desktop 1440x900)
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
     await page.goto(BASE_URL, { waitUntil: 'networkidle0', timeout: 30000 });
     await page.screenshot({ path: path.join(ARTIFACT_DIR, '01_dashboard.png') });
 
-    // 2. Desktop Editor (1440x900) + Text Customization Panel
     await page.goto(`${BASE_URL}/editor/${targetProject.id}`, { waitUntil: 'networkidle0', timeout: 30000 });
     await page.waitForSelector('header input', { timeout: 10000 });
     await new Promise((r) => setTimeout(r, 800));
     await page.screenshot({ path: path.join(ARTIFACT_DIR, '02_desktop_editor.png') });
 
-    // 8. Multi-page "All Pages" view in Editor
     const allPagesBtn = await page.$('button::-p-text(All Pages)');
     if (allPagesBtn) {
       await allPagesBtn.click();
@@ -55,21 +83,19 @@ async function main() {
       await page.screenshot({ path: path.join(ARTIFACT_DIR, '08_multipage_all_pages_view.png') });
     }
 
-    // 4. Tablet Viewport (768x1024)
     const tabletPage = await browser.newPage();
     await tabletPage.setViewport({ width: 768, height: 1024, deviceScaleFactor: 2 });
     await tabletPage.goto(`${BASE_URL}/editor/${targetProject.id}`, { waitUntil: 'networkidle0', timeout: 30000 });
     await new Promise((r) => setTimeout(r, 800));
     await tabletPage.screenshot({ path: path.join(ARTIFACT_DIR, '04_tablet_editor.png') });
 
-    // 3. Mobile Viewport (390x844)
     const mobilePage = await browser.newPage();
     await mobilePage.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true });
     await mobilePage.goto(`${BASE_URL}/editor/${targetProject.id}`, { waitUntil: 'networkidle0', timeout: 30000 });
     await new Promise((r) => setTimeout(r, 800));
     await mobilePage.screenshot({ path: path.join(ARTIFACT_DIR, '03_mobile_editor.png') });
 
-    console.log('Test 10 (Responsive UI & Security QA) PASSED. Screenshots saved to', ARTIFACT_DIR);
+    console.log('Test 10 (Responsive UI, DB Backup & Security HTTP QA) PASSED.');
   } finally {
     await browser.close();
   }

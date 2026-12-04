@@ -619,6 +619,89 @@ export function getServerAISecrets(): {
   };
 }
 
+export function checkDatabaseIntegrity(): {
+  ok: boolean;
+  integrity: string;
+  projectsCount: number;
+  entriesCount: number;
+  exportsCount: number;
+} {
+  const db = getDb();
+  const row = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+  const p = db.prepare('SELECT COUNT(*) as c FROM projects').get() as { c: number };
+  const q = db.prepare('SELECT COUNT(*) as c FROM qa_entries').get() as { c: number };
+  const e = db.prepare('SELECT COUNT(*) as c FROM exports').get() as { c: number };
+  return {
+    ok: row.integrity_check === 'ok',
+    integrity: row.integrity_check,
+    projectsCount: Number(p.c),
+    entriesCount: Number(q.c),
+    exportsCount: Number(e.c),
+  };
+}
+
+export async function createDatabaseBackupFile(): Promise<{ filePath: string; fileName: string; fileSize: number }> {
+  const db = getDb();
+  ensureDirs();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `micromaker-backup-${stamp}.db`;
+  const destPath = path.join(STORAGE_DIR, 'tmp', fileName);
+  await db.backup(destPath);
+  return {
+    filePath: destPath,
+    fileName,
+    fileSize: fs.statSync(destPath).size,
+  };
+}
+
+export async function restoreDatabaseFromFile(candidateDbPath: string): Promise<{
+  restored: boolean;
+  projectsCount: number;
+  entriesCount: number;
+}> {
+  // Validate candidate SQLite file in isolation before touching live DB
+  const probe = new Database(candidateDbPath, { readonly: true });
+  try {
+    const check = probe.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    if (check.integrity_check !== 'ok') {
+      throw new Error(`Backup integrity check failed: ${check.integrity_check}`);
+    }
+    const tables = probe
+      .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+      .all() as Array<{ name: string }>;
+    const names = new Set(tables.map((t) => t.name));
+    for (const reqTable of ['projects', 'qa_entries', 'templates']) {
+      if (!names.has(reqTable)) {
+        throw new Error(`Invalid backup database: missing required table "${reqTable}".`);
+      }
+    }
+  } finally {
+    probe.close();
+  }
+
+  // Create pre-restore safety backup of current database
+  if (sqliteDb) {
+    const safetyPath = path.join(DATA_DIR, 'micromaker.pre_restore.db');
+    await sqliteDb.backup(safetyPath);
+    sqliteDb.close();
+    sqliteDb = null;
+  }
+
+  // Replace live DB cleanly and remove stale WAL/SHM files
+  for (const suffix of ['', '-wal', '-shm']) {
+    const p = `${DB_PATH}${suffix}`;
+    if (suffix && fs.existsSync(p)) fs.unlinkSync(p);
+  }
+  fs.copyFileSync(candidateDbPath, DB_PATH);
+
+  const info = checkDatabaseIntegrity();
+  return {
+    restored: info.ok,
+    projectsCount: info.projectsCount,
+    entriesCount: info.entriesCount,
+  };
+}
+
 export function saveServerAISecrets(secrets: Record<string, string>) {
   const db = getDb();
   const current = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get('ai_secrets') as

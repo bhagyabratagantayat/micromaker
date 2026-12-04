@@ -141,6 +141,18 @@ export function EditorClient({
   // Custom template modal
   const [newTplName, setNewTplName] = useState('');
 
+  // Keyboard accessibility: Escape closes active modals
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCombineEntryId(null);
+        setPdfModalUrl(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   // Measure center canvas container for Fit-Width / Fit-Page
   useEffect(() => {
     const el = canvasWrapRef.current;

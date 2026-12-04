@@ -10,20 +10,18 @@
     "test:core": "tsx tests/run_core_tests.ts"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
     "better-sqlite3": "^11.8.1",
     "lucide-react": "^0.475.0",
     "mysql2": "^3.12.0",
     "next": "^15.2.4",
-    "puppeteer-core": "^24.4.0",
+    "puppeteer-core": "^26.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "uuid": "^11.1.0",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.9",
-    "@types/archiver": "^6.0.3",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.13.9",
     "@types/react": "^19.0.10",

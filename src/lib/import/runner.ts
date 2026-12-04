@@ -8,17 +8,40 @@ const execFileAsync = promisify(execFile);
 const PYTHON_BIN = process.env.PYTHON_BIN || '/opt/anaconda3/bin/python3';
 const SCRIPT_PATH = path.join(process.cwd(), 'scripts', 'pdf_tools.py');
 
-export async function runPdfExtract(pdfPath: string): Promise<PdfExtractResult> {
-  const { stdout } = await execFileAsync(PYTHON_BIN, [SCRIPT_PATH, 'extract-pdf', pdfPath], {
-    maxBuffer: 50 * 1024 * 1024,
-    timeout: 240000,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.error) throw new Error(parsed.error);
-  return parsed as PdfExtractResult;
+async function execPdfTools<T>(args: string[], maxBuffer: number, timeout: number): Promise<T> {
+  try {
+    const { stdout } = await execFileAsync(PYTHON_BIN, [SCRIPT_PATH, ...args], {
+      maxBuffer,
+      timeout,
+    });
+    const parsed = JSON.parse(stdout);
+    if (parsed.error) throw new Error(parsed.error);
+    return parsed as T;
+  } catch (err) {
+    const execErr = err as { stdout?: string; stderr?: string; message?: string };
+    if (execErr.stdout) {
+      try {
+        const parsedErr = JSON.parse(execErr.stdout);
+        if (parsedErr.error) throw new Error(String(parsedErr.error));
+      } catch (jsonErr) {
+        if (jsonErr instanceof Error && jsonErr.message !== execErr.stdout) {
+          throw jsonErr;
+        }
+      }
+    }
+    throw err instanceof Error ? err : new Error('PDF processing command failed');
+  }
 }
 
-export async function runImageOcr(imagePath: string): Promise<{
+export async function runPdfExtract(pdfPath: string, ocrLang = 'eng+hin'): Promise<PdfExtractResult> {
+  const safeLang = /^[a-z_+]{3,15}$/i.test(ocrLang) ? ocrLang : 'eng+hin';
+  return execPdfTools<PdfExtractResult>(['extract-pdf', pdfPath, safeLang], 50 * 1024 * 1024, 300000);
+}
+
+export async function runImageOcr(
+  imagePath: string,
+  ocrLang = 'eng+hin'
+): Promise<{
   fileName: string;
   width: number;
   height: number;
@@ -27,13 +50,8 @@ export async function runImageOcr(imagePath: string): Promise<{
   columnsDetected: number;
   columns: string[];
 }> {
-  const { stdout } = await execFileAsync(PYTHON_BIN, [SCRIPT_PATH, 'ocr-image', imagePath], {
-    maxBuffer: 20 * 1024 * 1024,
-    timeout: 120000,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.error) throw new Error(parsed.error);
-  return parsed;
+  const safeLang = /^[a-z_+]{3,15}$/i.test(ocrLang) ? ocrLang : 'eng+hin';
+  return execPdfTools(['ocr-image', imagePath, safeLang], 20 * 1024 * 1024, 120000);
 }
 
 export async function runRenderPng(
@@ -57,17 +75,11 @@ export async function runRenderPng(
   bundleZipPath: string | null;
   bundleZipSize: number;
 }> {
-  const { stdout } = await execFileAsync(
-    PYTHON_BIN,
-    [SCRIPT_PATH, 'render-png', pdfPath, outputDir, String(dpi), makeZip ? 'true' : 'false'],
-    {
-      maxBuffer: 20 * 1024 * 1024,
-      timeout: 240000,
-    }
+  return execPdfTools(
+    ['render-png', pdfPath, outputDir, String(dpi), makeZip ? 'true' : 'false'],
+    20 * 1024 * 1024,
+    240000
   );
-  const parsed = JSON.parse(stdout);
-  if (parsed.error) throw new Error(parsed.error);
-  return parsed;
 }
 
 export async function runInspectPdf(pdfPath: string): Promise<{
@@ -85,11 +97,5 @@ export async function runInspectPdf(pdfPath: string): Promise<{
     imageCount: number;
   }>;
 }> {
-  const { stdout } = await execFileAsync(PYTHON_BIN, [SCRIPT_PATH, 'inspect-pdf', pdfPath], {
-    maxBuffer: 20 * 1024 * 1024,
-    timeout: 60000,
-  });
-  const parsed = JSON.parse(stdout);
-  if (parsed.error) throw new Error(parsed.error);
-  return parsed;
+  return execPdfTools(['inspect-pdf', pdfPath], 20 * 1024 * 1024, 60000);
 }

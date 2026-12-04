@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createProject, getProject, updateProject } from '@/lib/db';
 import { parseExtractedDocument, parsedItemsToEntries } from '@/lib/import/parser';
 import { runPdfExtract } from '@/lib/import/runner';
-import { checkRateLimit, cleanupOldTempFiles, safeUnlink, validateUploadedFile, writeTempFile } from '@/lib/security';
+import { checkRateLimit, cleanupOldTempFiles, safeUnlink, validateUploadedFile, writeTempBuffer } from '@/lib/security';
 
 export async function POST(req: NextRequest) {
   const ip = req.headers.get('x-forwarded-for') || 'local';
@@ -18,17 +18,18 @@ export async function POST(req: NextRequest) {
     const projectId = (formData.get('projectId') as string | null) || '';
     const title = (formData.get('title') as string | null) || '';
     const templateId = (formData.get('templateId') as string | null) || 'compact-4col';
+    const ocrLang = (formData.get('ocrLang') as string | null) || 'eng+hin';
 
     if (!file) {
       return NextResponse.json({ error: 'Please select a PDF file to upload.' }, { status: 400 });
     }
-    const validation = validateUploadedFile(file, ['.pdf']);
+    const validation = await validateUploadedFile(file, ['.pdf']);
     if (!validation.ok) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
 
-    tempPath = await writeTempFile(file, 'pdf');
-    const extract = await runPdfExtract(tempPath);
+    tempPath = writeTempBuffer(validation.buffer, file.name, 'pdf');
+    const extract = await runPdfExtract(tempPath, ocrLang);
     const parsed = parseExtractedDocument(extract);
 
     if (projectId) {
@@ -64,10 +65,9 @@ export async function POST(req: NextRequest) {
       warnings: parsed.warnings,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'PDF import failed' },
-      { status: 500 }
-    );
+    const msg = err instanceof Error ? err.message : 'PDF import failed';
+    const isClientInputErr = /password-protected|corrupted|unreadable|empty/i.test(msg);
+    return NextResponse.json({ error: msg }, { status: isClientInputErr ? 400 : 500 });
   } finally {
     safeUnlink(tempPath);
   }

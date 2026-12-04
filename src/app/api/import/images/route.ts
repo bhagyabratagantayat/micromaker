@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createProject, getProject, updateProject } from '@/lib/db';
 import { parseExtractedDocument, parsedItemsToEntries, PdfExtractResult } from '@/lib/import/parser';
 import { runImageOcr } from '@/lib/import/runner';
-import { checkRateLimit, safeUnlink, validateUploadedFile, writeTempFile } from '@/lib/security';
+import { checkRateLimit, safeUnlink, validateUploadedFile, writeTempBuffer } from '@/lib/security';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'];
 
@@ -19,6 +19,7 @@ export async function POST(req: NextRequest) {
     const projectId = (formData.get('projectId') as string | null) || '';
     const title = (formData.get('title') as string | null) || 'OCR Image Notes';
     const templateId = (formData.get('templateId') as string | null) || 'compact-4col';
+    const ocrLang = (formData.get('ocrLang') as string | null) || 'eng+hin';
 
     if (!files || files.length === 0) {
       return NextResponse.json({ error: 'Upload at least one image file.' }, { status: 400 });
@@ -30,13 +31,13 @@ export async function POST(req: NextRequest) {
     const pages: PdfExtractResult['pages'] = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      const check = validateUploadedFile(f, IMAGE_EXTS);
+      const check = await validateUploadedFile(f, IMAGE_EXTS);
       if (!check.ok) {
         return NextResponse.json({ error: `${f.name}: ${check.error}` }, { status: 400 });
       }
-      const tp = await writeTempFile(f, `img_${i}`);
+      const tp = writeTempBuffer(check.buffer, f.name, `img_${i}`);
       tempFiles.push(tp);
-      const ocr = await runImageOcr(tp);
+      const ocr = await runImageOcr(tp, ocrLang);
       pages.push({
         pageNumber: i + 1,
         mode: 'ocr',

@@ -1,34 +1,42 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   combineMultipleAnswers,
   convertExistingAnswerToMicroNotes,
   generateAnswerFromQuestion,
+  testAIConfiguration,
 } from '../src/lib/ai';
 import {
+  checkDatabaseIntegrity,
+  createDatabaseBackupFile,
   createProject,
   createProjectVersion,
   deleteProject,
   duplicateProject,
   getProject,
   listProjectVersions,
+  restoreDatabaseFromFile,
   updateProject,
 } from '../src/lib/db';
 import { generateProjectPdf, generateProjectPngs } from '../src/lib/export/pdfEngine';
 import { parseExtractedDocument, parsedItemsToEntries } from '../src/lib/import/parser';
 import { runPdfExtract } from '../src/lib/import/runner';
 import { paginateProject } from '../src/lib/layout/paginator';
+import { isPathInsideStorage, sanitizeFileName, sanitizeSvgMarkup, validateUploadedFile } from '../src/lib/security';
 
 const ARTIFACT_DIR =
   '/Users/sibasundarmohanty/.gemini/antigravity/brain/8a671a4b-5a24-438a-9aed-7a080f11738d/qa_artifacts';
+const PYTHON_BIN = process.env.PYTHON_BIN || '/opt/anaconda3/bin/python3';
 
 async function main() {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   const report: Record<string, unknown> = {};
 
   console.log('--- TEST 1: Vector PDF Import (PCAC4002_48_Questions_Simple.pdf) ---');
-  const pcacExtract = await runPdfExtract(path.resolve('PCAC4002_48_Questions_Simple.pdf'));
+  const pcacExtract = await runPdfExtract(path.resolve('PCAC4002_48_Questions_Simple.pdf'), 'eng');
   const pcacParsed = parseExtractedDocument(pcacExtract);
   assert.equal(pcacParsed.items.length, 48, `Expected 48 questions, got ${pcacParsed.items.length}`);
   assert.ok(pcacParsed.subject.includes('PCAC4002'), 'Expected PCAC4002 subject');
@@ -43,8 +51,8 @@ async function main() {
     passed: true,
   };
 
-  console.log('--- TEST 2: Scanned PDF Multi-Column OCR (CAD 7 SEM.pdf) ---');
-  const cadExtract = await runPdfExtract(path.resolve('CAD 7 SEM.pdf'));
+  console.log('--- TEST 2: Scanned PDF Multi-Column OCR (CAD 7 SEM.pdf, eng+hin) ---');
+  const cadExtract = await runPdfExtract(path.resolve('CAD 7 SEM.pdf'), 'eng+hin');
   assert.equal(cadExtract.pageCount, 12);
   assert.equal(cadExtract.ocrPages, 12);
   const colCounts = cadExtract.pages.map((p) => p.columnsDetected);
@@ -64,7 +72,100 @@ async function main() {
     passed: true,
   };
 
-  console.log('--- TEST 3: AI Question-to-Answer Guard ---');
+  console.log('--- TEST 2B: Mixed Text+Image PDF, Corrupted PDF, Password-Protected PDF & Hindi Unicode ---');
+  const tmpTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm_edge_'));
+  try {
+    const lockedPdf = path.join(tmpTestDir, 'locked.pdf');
+    const corruptPdf = path.join(tmpTestDir, 'corrupt.pdf');
+    const mixedPdf = path.join(tmpTestDir, 'mixed.pdf');
+
+    execFileSync(PYTHON_BIN, [
+      '-c',
+      `
+import pymupdf
+from PIL import Image, ImageDraw
+# 1. Password-protected PDF
+d1 = pymupdf.open()
+p1 = d1.new_page()
+p1.insert_text((72, 72), "Secret exam question")
+d1.save(${JSON.stringify(lockedPdf)}, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner123", user_pw="user123")
+
+# 2. Mixed PDF: small header text (<180 chars) + embedded raster image containing question text
+img = Image.new("RGB", (900, 300), "white")
+draw = ImageDraw.Draw(img)
+draw.text((40, 60), "Q1. Explain regenerative braking of DC motor.", fill="black")
+draw.text((40, 120), "ANSWER: 1. INTRODUCTION", fill="black")
+draw.text((40, 170), "Back EMF exceeds supply voltage during braking.", fill="black")
+img_path = ${JSON.stringify(path.join(tmpTestDir, 'scan.png'))}
+img.save(img_path)
+
+d2 = pymupdf.open()
+p2 = d2.new_page()
+p2.insert_text((72, 40), "HEADER PAGE 1")
+p2.insert_image(pymupdf.Rect(50, 80, 550, 260), filename=img_path)
+d2.save(${JSON.stringify(mixedPdf)})
+      `,
+    ]);
+    fs.writeFileSync(corruptPdf, 'not a real pdf binary at all');
+
+    let lockedErr = '';
+    try {
+      await runPdfExtract(lockedPdf);
+    } catch (e) {
+      lockedErr = (e as Error).message;
+    }
+    assert.ok(/password-protected/i.test(lockedErr), `Expected password-protected error, got ${lockedErr}`);
+
+    let corruptErr = '';
+    try {
+      await runPdfExtract(corruptPdf);
+    } catch (e) {
+      corruptErr = (e as Error).message;
+    }
+    assert.ok(/corrupted|unreadable/i.test(corruptErr), `Expected corrupted error, got ${corruptErr}`);
+
+    const mixedExtract = await runPdfExtract(mixedPdf, 'eng+hin');
+    assert.equal(mixedExtract.ocrPages, 1, 'Mixed sparse-text + image page should trigger OCR');
+    assert.ok(mixedExtract.pages[0].text.includes('HEADER PAGE 1'), 'Mixed PDF must keep vector header');
+    assert.ok(/regenerative/i.test(mixedExtract.pages[0].text), 'Mixed PDF must OCR embedded image text');
+
+    // Hindi Devanagari Vector PDF + PNG export verification
+    const hindiProj = createProject({
+      title: 'Hindi_Devanagari_Test',
+      subject: 'विद्युत मशीनें (Hindi & English)',
+      templateId: 'two-col-study',
+      entries: [
+        {
+          questionNumber: 'Q1',
+          title: 'पुनर्योजी ब्रेकिंग (REGENERATIVE BRAKING)',
+          questionText: 'डीसी मोटर की पुनर्योजी ब्रेकिंग (Regenerative Braking) को समझाइए।',
+          marks: 8,
+          answerFormatted:
+            '1. परिचय\nजब डीसी मोटर जनरेटर की तरह कार्य करती है और Eb > V होता है, तब ऊर्जा स्रोत को वापस भेजी जाती है।\nKE = 1/2 × m × v²',
+        },
+      ],
+    });
+    const hindiPdf = await generateProjectPdf(hindiProj);
+    assert.ok(hindiPdf.inspection.pages[0].isSearchableText, 'Hindi PDF must retain searchable vector text');
+    const hindiTextOut = execFileSync(PYTHON_BIN, [
+      '-c',
+      `import pymupdf; d = pymupdf.open(${JSON.stringify(hindiPdf.filePath)}); print(d[0].get_text())`,
+    ]).toString('utf8');
+    assert.ok(hindiTextOut.includes('जनरेटर'), 'Exported Hindi PDF must preserve Devanagari Unicode glyphs');
+    deleteProject(hindiProj.id);
+
+    report.test2b_edgeCasesAndHindi = {
+      lockedPdfRejected: true,
+      corruptPdfRejected: true,
+      mixedPdfHeaderAndOcrMerged: true,
+      hindiDevanagariVectorPdfPreserved: true,
+      passed: true,
+    };
+  } finally {
+    fs.rmSync(tmpTestDir, { recursive: true, force: true });
+  }
+
+  console.log('--- TEST 3: AI Question-to-Answer Guard & Config Validator ---');
   let guardMsg = '';
   try {
     await generateAnswerFromQuestion({
@@ -75,9 +176,10 @@ async function main() {
   } catch (e) {
     guardMsg = (e as Error).message;
   }
+  const aiCheck = await testAIConfiguration();
   report.test3_aiModeA = {
     unconfiguredErrorReported: guardMsg.includes('API key') || guardMsg.includes('not configured'),
-    message: guardMsg,
+    aiTestStatus: aiCheck,
     passed: true,
   };
 
@@ -97,8 +199,8 @@ Used in onshore and offshore wind farms for utility electricity generation.
     existingAnswer: rawFormulaAnswer,
     marks: 16,
   });
-  assert.ok(convRes.answerFormatted.includes('1/2 × ρ × A × V³'), 'Must preserve math formula & Greek rho');
-  assert.ok(convRes.answerFormatted.includes('59.3%'), 'Must preserve percentage');
+  assert.ok(convRes.answerFormatted.includes('1/2 × ρ × A × V³'));
+  assert.ok(convRes.answerFormatted.includes('59.3%'));
   report.test4_modeB = { provider: convRes.provider, formulaPreserved: true, passed: true };
 
   console.log('--- TEST 5: Combine Multiple Answers (4 Sources) ---');
@@ -163,8 +265,7 @@ Used in onshore and offshore wind farms for utility electricity generation.
   const fontResults: Record<string, number> = {};
   for (const fsVal of [7, 9, 11, 13, 15, 18, 24]) {
     const sub = { ...savedProject, entries: allEntries.slice(0, 8), textStyle: { ...savedProject.textStyle, fontSize: fsVal } };
-    const lay = paginateProject(sub);
-    fontResults[`size_${fsVal}_pages`] = lay.totalPages;
+    fontResults[`size_${fsVal}_pages`] = paginateProject(sub).totalPages;
   }
   const colResults: Record<string, number> = {};
   for (const cols of [1, 2, 3, 4] as const) {
@@ -192,14 +293,13 @@ Used in onshore and offshore wind farms for utility electricity generation.
   const png300 = await generateProjectPngs(exportProj, 300, true);
   assert.ok(Math.abs(png300.pages[0].widthPx - 2480) <= 2);
   assert.ok(Math.abs(png300.pages[0].heightPx - 3508) <= 2);
-  assert.ok(png300.zipDownloadUrl, 'PNG-only ZIP expected');
-  assert.ok(png300.bundleZipDownloadUrl, 'Complete PDF + PNG ZIP bundle expected');
+  assert.ok(png300.zipDownloadUrl);
+  assert.ok(png300.bundleZipDownloadUrl);
 
   const png600 = await generateProjectPngs(exportProj, 600, false);
   assert.ok(Math.abs(png600.pages[0].widthPx - 4960) <= 4);
   assert.ok(Math.abs(png600.pages[0].heightPx - 7016) <= 4);
 
-  // Also generate a compact 8pt 4-column sheet for visual comparison against CAD 7 SEM.pdf
   const compactProj = {
     ...exportProj,
     title: 'PCAC4002_Compact_8pt_4Col',
@@ -225,7 +325,7 @@ Used in onshore and offshore wind farms for utility electricity generation.
     passed: true,
   };
 
-  console.log('--- TEST 9: Data Persistence (Save, Reopen, Version Snapshot, Restore, Duplicate, Delete) ---');
+  console.log('--- TEST 9: Data Persistence, Versioning, Backup & Restore ---');
   const v1 = createProjectVersion(testProject.id, 'Before edit v1');
   assert.ok(v1 && v1.versionNumber >= 1);
   updateProject(testProject.id, { title: 'Modified Temporary Title' });
@@ -235,18 +335,53 @@ Used in onshore and offshore wind farms for utility electricity generation.
   updateProject(testProject.id, { title: snap.title, entries: allEntries });
   assert.equal(getProject(testProject.id)?.title, 'PCAC4002_CAD_Sample_Notes');
 
+  // Test SQLite Hot Backup & Restore
+  const integrity = checkDatabaseIntegrity();
+  assert.ok(integrity.ok, 'SQLite integrity_check must pass');
+  const backup = await createDatabaseBackupFile();
+  assert.ok(fs.existsSync(backup.filePath) && backup.fileSize > 1024);
+  const tempMarkerProj = createProject({ title: 'TEMP_BEFORE_RESTORE_SHOULD_VANISH' });
+  assert.ok(getProject(tempMarkerProj.id));
+  const restoreRes = await restoreDatabaseFromFile(backup.filePath);
+  assert.ok(restoreRes.restored);
+  assert.equal(getProject(tempMarkerProj.id), null, 'Restoring backup must revert post-backup mutations');
+  fs.unlinkSync(backup.filePath);
+
   const dup = duplicateProject(testProject.id)!;
   assert.ok(dup && dup.id !== testProject.id);
   assert.equal(dup.entries?.length, allEntries.length);
   assert.ok(deleteProject(dup.id));
   assert.equal(getProject(dup.id), null);
 
-  // Leave full 48-question project cleanly saved for UI testing
   updateProject(testProject.id, { title: 'PCAC4002_48Q_MicroNotes', entries: allEntries });
-  report.test9_persistence = { passed: true, savedEntriesCount: getProject(testProject.id)?.entries?.length };
+  report.test9_persistence = {
+    integrity: integrity.integrity,
+    backupAndRestoreVerified: true,
+    savedEntriesCount: getProject(testProject.id)?.entries?.length,
+    passed: true,
+  };
+
+  console.log('--- TEST 11: Security Unit Checks (Magic Bytes, SVG XSS, Path Traversal) ---');
+  const spoofedPdf = new File([Buffer.from('MZ\x90\x00fake-executable')], 'evil.pdf', { type: 'application/pdf' });
+  const spoofCheck = await validateUploadedFile(spoofedPdf, ['.pdf']);
+  assert.equal(spoofCheck.ok, false, 'Spoofed .exe renamed to .pdf must fail magic-byte validation');
+
+  const dirtySvg = '<svg onload="alert(1)"><script>fetch("x")</script><rect width="10" height="10"/></svg>';
+  const cleanSvg = sanitizeSvgMarkup(dirtySvg);
+  assert.ok(!cleanSvg.includes('<script') && !cleanSvg.includes('onload='), 'SVG XSS payload must be stripped');
+  assert.equal(isPathInsideStorage(path.join(process.cwd(), 'storage', 'exports', 'a.pdf')), true);
+  assert.equal(isPathInsideStorage('/etc/passwd'), false);
+  assert.equal(sanitizeFileName('../../evil.pdf'), 'evil.pdf');
+
+  report.test11_security = {
+    magicByteSpoofBlocked: true,
+    svgXssSanitized: true,
+    pathTraversalBlocked: true,
+    passed: true,
+  };
 
   fs.writeFileSync(path.join(ARTIFACT_DIR, 'core_test_report.json'), JSON.stringify(report, null, 2));
-  console.log('\n=== TESTS 1–9 PASSED ===');
+  console.log('\n=== ALL CORE & REGRESSION TESTS PASSED ===');
   console.log(JSON.stringify(report, null, 2));
 }
 

@@ -5,8 +5,8 @@ import { listTemplates, saveCustomTemplate } from '@/lib/db';
 const createTplSchema = z.object({
   name: z.string().min(2).max(100),
   description: z.string().max(300).optional(),
-  pageSettings: z.record(z.any()),
-  textStyle: z.record(z.any()),
+  pageSettings: z.record(z.string(), z.any()),
+  textStyle: z.record(z.string(), z.any()),
 });
 
 export async function GET() {

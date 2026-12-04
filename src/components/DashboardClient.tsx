@@ -84,6 +84,9 @@ export function DashboardClient({
   const [geminiKey, setGeminiKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
   const [anthropicKey, setAnthropicKey] = useState('');
+  const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingAi, setTestingAi] = useState(false);
 
   // Rename project state
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -119,6 +122,7 @@ export function DashboardClient({
       fd.append('file', file);
       fd.append('title', newTitle.trim() || file.name.replace(/\.pdf$/i, ''));
       fd.append('templateId', newTemplateId);
+      fd.append('ocrLang', ocrLang);
       const res = await fetch('/api/import/pdf', { method: 'POST', body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'PDF import failed');
@@ -137,6 +141,7 @@ export function DashboardClient({
       Array.from(files).forEach((f) => fd.append('files', f));
       fd.append('title', newTitle.trim() || 'Scanned Image Notes');
       fd.append('templateId', newTemplateId);
+      fd.append('ocrLang', ocrLang);
       const res = await fetch('/api/import/images', { method: 'POST', body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Image OCR failed');
@@ -188,9 +193,52 @@ export function DashboardClient({
   };
 
   const handleDeleteProject = async (id: string) => {
+    if (typeof window !== 'undefined' && !window.confirm('Delete this project and all its Q&As?')) {
+      return;
+    }
     const res = await fetch(`/api/projects/${id}`, { method: 'DELETE' });
     if (res.ok) {
       setProjects((prev) => prev.filter((p) => p.id !== id));
+      setSuccessMsg('Project deleted safely');
+      setTimeout(() => setSuccessMsg(null), 2500);
+    }
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await fetch('/api/ai/test', { method: 'POST' });
+      const data = await res.json();
+      setAiTestResult({
+        ok: Boolean(data.ok),
+        message: data.message || data.error || 'Connection test completed.',
+      });
+    } catch (e) {
+      setAiTestResult({
+        ok: false,
+        message: e instanceof Error ? e.message : 'Network error testing AI provider.',
+      });
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
+  const handleRestoreDatabase = async (file: File) => {
+    setBusyMsg('Validating and restoring SQLite database backup...');
+    setErrorMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/database/backup', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Database restore failed');
+      setSuccessMsg(`Database restored (${data.projectsCount} projects). Reloading...`);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Restore failed');
+    } finally {
+      setBusyMsg(null);
     }
   };
 
@@ -1046,12 +1094,63 @@ export function DashboardClient({
               />
             </div>
 
-            <button
-              onClick={() => saveSettings(false)}
-              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
-            >
-              Save Settings
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => saveSettings(false)}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+              >
+                Save Settings
+              </button>
+              <button
+                disabled={testingAi}
+                onClick={handleTestAiConnection}
+                className="px-4 py-2.5 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold disabled:opacity-50"
+              >
+                {testingAi ? 'Testing AI...' : 'Test AI Connection'}
+              </button>
+            </div>
+
+            {aiTestResult && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold ${
+                  aiTestResult.ok
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {aiTestResult.message}
+              </div>
+            )}
+
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+              <div>
+                <div className="font-bold text-slate-800">Database Backup & Restore (SQLite)</div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Download a transactionally safe backup of all projects, Q&As, templates, and exports, or restore from a `.db` backup.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="/api/database/backup"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download DB Backup (.db)
+                </a>
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer hover:bg-slate-100">
+                  <Upload className="w-3.5 h-3.5 text-blue-600" /> Restore from Backup
+                  <input
+                    type="file"
+                    accept=".db,.sqlite"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleRestoreDatabase(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
           </section>
         )}
       </main>
@@ -1116,6 +1215,21 @@ export function DashboardClient({
                     Open A4 Studio
                   </button>
                 </>
+              )}
+
+              {(modalMode === 'pdf' || modalMode === 'images') && (
+                <div>
+                  <label className="font-semibold text-slate-700">OCR Language (for scanned pages)</label>
+                  <select
+                    value={ocrLang}
+                    onChange={(e) => setOcrLang(e.target.value as 'eng+hin' | 'eng' | 'hin')}
+                    className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                  >
+                    <option value="eng+hin">English + Hindi (Auto Bilingual)</option>
+                    <option value="eng">English Only (Fastest)</option>
+                    <option value="hin">Hindi (Devanagari)</option>
+                  </select>
+                </div>
               )}
 
               {modalMode === 'pdf' && (
