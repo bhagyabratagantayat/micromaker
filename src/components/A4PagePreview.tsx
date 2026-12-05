@@ -386,7 +386,7 @@ export function A4PagePreview({
             <span style={{ fontWeight: 700 }} className="truncate max-w-[60%]">
               {project.title}
             </span>
-            <span className="truncate max-w-[38%]">{project.subject || 'Micro Notes · A4 Study Sheet'}</span>
+            <span className="truncate max-w-[38%]">{project.subject || 'Apna Micro · A4 Study Sheet'}</span>
           </div>
         )}
 
@@ -445,7 +445,7 @@ export function A4PagePreview({
               flexShrink: 0,
             }}
           >
-            <span>Micro Notes · A4 (210 × 297 mm)</span>
+            <span>Apna Micro · A4 (210 × 297 mm)</span>
             <span>
               Page {page.pageNumber} of {layout.totalPages}
             </span>

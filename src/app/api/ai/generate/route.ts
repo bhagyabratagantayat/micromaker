@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'AI generation failed';
-    const isConfigErr = /api key|not configured/i.test(msg);
+    const isConfigErr = /api key|not configured|ollama is not reachable|econnrefused/i.test(msg);
     return NextResponse.json(
       { error: msg, code: isConfigErr ? 'AI_KEY_REQUIRED' : 'AI_ERROR' },
       { status: isConfigErr ? 422 : 500 }

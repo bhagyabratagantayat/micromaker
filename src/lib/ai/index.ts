@@ -181,18 +181,29 @@ async function callConfiguredLLM(systemPrompt: string, userPrompt: string): Prom
     if (preferred !== 'ollama' && !process.env.OLLAMA_BASE_URL) return null;
     const model = settings.aiModel || process.env.OLLAMA_MODEL || 'llama3.1';
     const base = secrets.ollamaBaseUrl.replace(/\/$/, '');
-    const res = await fetchWithRetry(`${base}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithRetry(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+    } catch (err) {
+      if (preferred === 'ollama') {
+        throw new Error(`Local Ollama is not reachable at ${base}. Start Ollama or switch AI Provider in Settings.`);
+      }
+      if (!secrets.geminiApiKey && !secrets.openaiApiKey && !secrets.anthropicApiKey) {
+        return null;
+      }
+      throw err;
+    }
     if (!res.ok) {
       throw formatProviderHttpError('Ollama', res.status, await res.text());
     }

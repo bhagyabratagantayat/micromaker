@@ -15,9 +15,11 @@ import {
   FileText,
   FolderOpen,
   Image as ImageIcon,
+  Info,
   Layers,
   LayoutTemplate,
   Loader2,
+  Mail,
   Menu,
   Pencil,
   Plus,
@@ -29,6 +31,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { BrandMark } from '@/components/BrandMark';
 import { AppSettings, ExportRecord, FontFamilyId, Project, TemplateConfig } from '@/types/micro-notes';
 
 interface DashboardClientProps {
@@ -49,6 +52,17 @@ export function DashboardClient({
   const router = useRouter();
   const [nav, setNav] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setModalMode(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const [projects, setProjects] = useState<Project[]>(initialProjects);
   const [exportsList] = useState<ExportRecord[]>(initialExports);
@@ -369,69 +383,116 @@ export function DashboardClient({
   ];
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50">
+    <div className="min-h-dvh flex flex-col lg:flex-row bg-slate-50 overflow-x-hidden">
       {/* Mobile Header */}
-      <header className="lg:hidden h-14 bg-blue-700 text-white px-4 flex items-center justify-between shadow-sm sticky top-0 z-30">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center font-extrabold text-sm">
-            M
-          </div>
-          <div>
-            <div className="text-sm font-bold leading-tight">Micro Notes Maker</div>
-            <div className="text-[10px] text-blue-100">A4 PDF Studio</div>
-          </div>
-        </div>
-        <button onClick={() => setMobileMenuOpen((v) => !v)} className="p-2 rounded-lg hover:bg-blue-600">
+      <header className="lg:hidden h-15 bg-blue-700 text-white px-3.5 flex items-center justify-between gap-2 shadow-sm sticky top-0 z-30">
+        <button
+          type="button"
+          onClick={() => setNav('dashboard')}
+          className="text-left min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-lg"
+        >
+          <BrandMark compact inverted showTagline />
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="studio-sidebar-nav"
+          aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+          className="inline-flex items-center justify-center w-11 h-11 rounded-xl hover:bg-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-white shrink-0"
+        >
           {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
         </button>
       </header>
 
-      {/* Sidebar */}
+      {/* Mobile Drawer Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-900/50 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Sidebar (Slide-over drawer on mobile, static sidebar on desktop) */}
       <aside
+        id="studio-sidebar-nav"
+        aria-label="Apna Micro navigation"
         className={`${
-          mobileMenuOpen ? 'block' : 'hidden'
-        } lg:block w-full lg:w-64 bg-white border-r border-slate-200 shrink-0 lg:min-h-screen flex flex-col`}
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] lg:static lg:w-64 bg-white border-r border-slate-200 shrink-0 lg:min-h-dvh flex flex-col transition-transform duration-200 ease-out shadow-xl lg:shadow-none`}
       >
-        <div className="hidden lg:flex items-center gap-2.5 px-5 py-4 border-b border-slate-200 bg-blue-700 text-white">
-          <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center font-extrabold">
-            M
-          </div>
-          <div>
-            <h1 className="text-sm font-bold tracking-tight">Micro Notes Maker</h1>
-            <p className="text-[11px] text-blue-100">AI A4 PDF & PNG Studio</p>
-          </div>
+        <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-slate-200 bg-blue-700 text-white">
+          <BrandMark compact inverted showTagline />
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation drawer"
+            className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-blue-600"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        <nav className="p-3 space-y-1 flex-1">
+        <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
           {navItems.map((item) => (
             <button
+              type="button"
               key={item.id}
               onClick={() => {
                 setNav(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
+              className={`w-full flex items-center gap-2.5 px-3 min-h-[42px] rounded-xl text-xs font-semibold transition-colors ${
                 nav === item.id
                   ? 'bg-blue-50 text-blue-700 border border-blue-200'
                   : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
               {item.icon}
-              <span>{item.label}</span>
+              <span className="truncate">{item.label}</span>
             </button>
           ))}
+
+          <div className="pt-3 mt-3 border-t border-slate-200 space-y-1">
+            <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Apna Micro Info
+            </div>
+            <Link
+              href="/features"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Sparkles className="w-4 h-4 text-blue-700" /> Features
+            </Link>
+            <Link
+              href="/about"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Info className="w-4 h-4 text-blue-700" /> About Apna Micro
+            </Link>
+            <Link
+              href="/contact"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Mail className="w-4 h-4 text-blue-700" /> Contact
+            </Link>
+          </div>
         </nav>
 
         <div className="p-3 m-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-900">
           <div className="font-bold">Default A4 Print Spec</div>
-          <div className="text-blue-700 mt-0.5">
+          <div className="text-blue-800 mt-0.5">
             210 × 297 mm · Size {settings.defaultFontSize} · {settings.defaultDpi} DPI
           </div>
         </div>
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+      <div className="flex-1 min-w-0 flex flex-col">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
         {(errorMsg || successMsg || busyMsg) && (
           <div
             className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between ${
@@ -460,134 +521,147 @@ export function DashboardClient({
         {/* DASHBOARD VIEW */}
         {nav === 'dashboard' && (
           <>
-            <div className="bg-gradient-to-r from-blue-700 to-blue-600 rounded-2xl p-6 text-white shadow-md">
+            <section className="bg-gradient-to-r from-blue-700 to-blue-600 rounded-2xl p-4 sm:p-6 text-white shadow-md">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-xl sm:text-2xl font-bold">Create Exam-Ready A4 Micro Notes</h2>
-                  <p className="text-xs sm:text-sm text-blue-100 mt-1 max-w-2xl">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 mb-1">
+                    Bade Answers, Chhote Notes. Apna Micro!
+                  </p>
+                  <h1 className="text-xl sm:text-2xl font-extrabold leading-snug">
+                    Apna Micro – Create Exam-Ready A4 Micro Notes
+                  </h1>
+                  <p className="text-xs sm:text-sm text-blue-50 mt-1.5 max-w-2xl leading-relaxed">
                     Import question banks, OCR scanned answer sheets, generate or combine answers with AI, customize
-                    columns & typography, and export genuine vector PDFs & Ultra-HD 300/600 DPI PNGs.
+                    columns &amp; typography, and export genuine vector PDFs &amp; Ultra-HD 300/600 DPI PNGs.
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setModalMode('create')}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 text-xs sm:text-sm font-bold shadow-sm shrink-0"
+                  className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-white text-blue-700 hover:bg-blue-50 text-xs sm:text-sm font-bold shadow-sm shrink-0 w-full md:w-auto"
                 >
                   <Plus className="w-4 h-4" /> Create New Micro Notes
                 </button>
               </div>
-            </div>
+            </section>
 
-            {/* 6 Quick Input & Creation Cards */}
+            {/* Quick Input & Creation Cards */}
             <section>
-              <h3 className="text-sm font-bold text-slate-800 mb-3">Quick Workflows</h3>
+              <h2 className="text-sm font-bold text-slate-800 mb-3">Quick Workflows</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <button
+                  type="button"
                   onClick={() => setModalMode('create')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <FilePlus2 className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Create New Micro Notes</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Start a blank A4 studio project with live column & font controls.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setModalMode('pdf')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <Upload className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Import PDF</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Extract questions from vector PDFs or OCR scanned multi-column PDFs.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setModalMode('images')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <ImageIcon className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Import Images</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Batch upload JPG/PNG/WEBP study photos & extract editable text.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setModalMode('paste-q')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <ClipboardList className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Paste Questions</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Paste numbered exam questions & auto-build a structured study deck.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setModalMode('paste-a')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <FileText className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Paste Answers</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Paste existing Q&A sets or notes and paginate neatly across A4 pages.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setAiTab('generate');
                     setNav('ai-studio');
                   }}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <Sparkles className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Generate Answers with AI</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Generate 2, 4, 6, 8, or 16-mark answers and format existing notes.
                     </div>
                   </div>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setAiTab('combine');
                     setNav('ai-studio');
                   }}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3"
+                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700">
+                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
                     <Layers className="w-5 h-5" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">Combine Multiple Answers</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-slate-600 mt-0.5">
                       Merge 2–4+ answers into one deduplicated, exam-ready micro note.
                     </div>
                   </div>
@@ -598,15 +672,15 @@ export function DashboardClient({
             {/* Recent Documents */}
             <section>
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-bold text-slate-800">Recent Documents</h3>
-                <button onClick={() => setNav('projects')} className="text-xs font-semibold text-blue-600 hover:underline">
+                <h2 className="text-sm font-bold text-slate-800">Recent Documents</h2>
+                <button onClick={() => setNav('projects')} className="text-xs font-semibold text-blue-700 hover:underline py-1">
                   View All ({projects.length})
                 </button>
               </div>
               {projects.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-white border border-dashed border-slate-300 text-center">
                   <p className="text-sm font-semibold text-slate-700">No projects saved yet</p>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Click &quot;Create New Micro Notes&quot; or &quot;Import PDF&quot; above to begin.
                   </p>
                 </div>
@@ -615,13 +689,13 @@ export function DashboardClient({
                   {projects.slice(0, 6).map((p) => (
                     <div
                       key={p.id}
-                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-400 transition-all flex flex-col justify-between gap-3"
+                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-400 transition-all flex flex-col justify-between gap-3 min-w-0"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-start justify-between gap-2">
                           <Link
                             href={`/editor/${p.id}`}
-                            className="text-sm font-bold text-slate-900 hover:text-blue-700 line-clamp-1"
+                            className="text-sm font-bold text-slate-900 hover:text-blue-700 line-clamp-1 break-words"
                           >
                             {p.title}
                           </Link>
@@ -629,17 +703,17 @@ export function DashboardClient({
                             {p.pageSettings.columns} Col
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 mt-1">
+                        <p className="text-xs text-slate-600 mt-1">
                           {p.entryCount ?? 0} questions · Size {p.textStyle.fontSize}pt
                         </p>
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-600">
                           {(p.updatedAt || '').slice(0, 10)}
                         </span>
                         <Link
                           href={`/editor/${p.id}`}
-                          className="font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+                          className="font-semibold text-blue-700 hover:underline inline-flex items-center gap-1 py-1"
                         >
                           Open Studio <ExternalLink className="w-3 h-3" />
                         </Link>
@@ -655,72 +729,80 @@ export function DashboardClient({
         {/* MY PROJECTS VIEW */}
         {nav === 'projects' && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">My Projects ({projects.length})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-lg font-bold text-slate-900">My Projects ({projects.length})</h1>
               <button
+                type="button"
                 onClick={() => setModalMode('create')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-blue-600 text-white text-xs font-semibold"
               >
                 <Plus className="w-4 h-4" /> New Project
               </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {projects.map((p) => (
-                <div key={p.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+                <div key={p.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 min-w-0">
                   {renamingId === p.id ? (
                     <div className="flex gap-1.5">
                       <input
                         value={renameText}
                         onChange={(e) => setRenameText(e.target.value)}
-                        className="flex-1 text-xs px-2 py-1 border border-blue-400 rounded-lg"
+                        className="flex-1 min-w-0 text-sm sm:text-xs px-2.5 py-1.5 border border-blue-400 rounded-lg"
                       />
                       <button
+                        type="button"
                         onClick={() => handleRenameSubmit(p.id)}
-                        className="px-2.5 py-1 bg-blue-600 text-white text-xs font-semibold rounded-lg"
+                        className="px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-lg shrink-0"
                       >
                         Save
                       </button>
                     </div>
                   ) : (
                     <div className="flex items-start justify-between gap-2">
-                      <Link href={`/editor/${p.id}`} className="text-sm font-bold text-slate-900 hover:text-blue-700">
+                      <Link href={`/editor/${p.id}`} className="text-sm font-bold text-slate-900 hover:text-blue-700 break-words min-w-0">
                         {p.title}
                       </Link>
                       <button
+                        type="button"
                         onClick={() => {
                           setRenamingId(p.id);
                           setRenameText(p.title);
                         }}
-                        className="p-1 text-slate-400 hover:text-blue-600"
+                        className="p-1.5 text-slate-600 hover:text-blue-700 shrink-0"
                         title="Rename"
+                        aria-label={`Rename ${p.title}`}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}
-                  <div className="text-xs text-slate-500">
-                    {p.entryCount ?? 0} Q&As · {p.pageSettings.columns} columns · {p.textStyle.fontSize}pt
+                  <div className="text-xs text-slate-600">
+                    {p.entryCount ?? 0} Q&amp;As · {p.pageSettings.columns} columns · {p.textStyle.fontSize}pt
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                     <div className="flex gap-1.5">
                       <button
+                        type="button"
                         onClick={() => handleDuplicateProject(p.id)}
-                        className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"
+                        className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700"
                         title="Duplicate"
+                        aria-label={`Duplicate ${p.title}`}
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleDeleteProject(p.id)}
-                        className="p-1.5 rounded-lg border border-slate-200 hover:bg-red-50 text-red-600"
+                        className="p-2 rounded-lg border border-slate-200 hover:bg-red-50 text-red-600"
                         title="Delete"
+                        aria-label={`Delete ${p.title}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <Link
                       href={`/editor/${p.id}`}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                      className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
                     >
                       Edit A4 Notes
                     </Link>
@@ -733,12 +815,12 @@ export function DashboardClient({
 
         {/* AI ANSWER GENERATOR STUDIO */}
         {nav === 'ai-studio' && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">AI Answer Generator & Consolidator</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Mode A generates answers by marks (requires configured AI API key). Modes B & C also work natively
-                with deterministic structuring & multi-source deduplication.
+              <h1 className="text-lg font-bold text-slate-900">AI Answer Generator &amp; Consolidator</h1>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Mode A generates answers by marks (requires configured AI API key). Modes B &amp; C also work natively
+                with deterministic structuring &amp; multi-source deduplication.
               </p>
             </div>
 
@@ -862,34 +944,34 @@ export function DashboardClient({
         {/* EXPORTED PDFs */}
         {nav === 'pdfs' && (
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">Exported PDFs ({pdfExports.length})</h2>
+            <h1 className="text-lg font-bold text-slate-900">Exported PDFs ({pdfExports.length})</h1>
             {pdfExports.length === 0 ? (
-              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-600">
                 No PDFs exported yet. Open a project and click Export PDF.
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
                 {pdfExports.map((ex) => (
-                  <div key={ex.id} className="p-3.5 flex items-center justify-between gap-3">
+                  <div key={ex.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-slate-900 truncate">{ex.fileName}</div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-600 break-words">
                         {ex.projectTitle} · {ex.pageCount} pages · {Math.round(ex.fileSize / 1024)} KB ·{' '}
                         {(ex.createdAt || '').slice(0, 16).replace('T', ' ')} UTC
                       </div>
                     </div>
-                    <div className="flex gap-2 shrink-0">
+                    <div className="flex flex-wrap gap-2 shrink-0">
                       <a
                         href={`/api/exports/${ex.id}/download?inline=1`}
                         target="_blank"
                         rel="noreferrer"
-                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
+                        className="inline-flex items-center justify-center px-3.5 min-h-[38px] rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
                       >
                         Preview
                       </a>
                       <a
                         href={`/api/exports/${ex.id}/download`}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
+                        className="inline-flex items-center justify-center gap-1 px-3.5 min-h-[38px] rounded-lg bg-blue-600 text-white text-xs font-semibold"
                       >
                         <Download className="w-3.5 h-3.5" /> Download
                       </a>
@@ -904,25 +986,25 @@ export function DashboardClient({
         {/* EXPORTED PNGs */}
         {nav === 'pngs' && (
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">Exported Ultra-HD PNGs ({pngExports.length})</h2>
+            <h1 className="text-lg font-bold text-slate-900">Exported Ultra-HD PNGs ({pngExports.length})</h1>
             {pngExports.length === 0 ? (
-              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-600">
                 No PNG pages rendered yet. Open a project → Export tab → Render PNG Pages (150/300/600 DPI).
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
                 {pngExports.map((ex) => (
-                  <div key={ex.id} className="p-3.5 flex items-center justify-between gap-3">
+                  <div key={ex.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-slate-900 truncate">{ex.fileName}</div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-600">
                         {ex.projectTitle} · {ex.dpi} DPI · {ex.format.toUpperCase()} ·{' '}
                         {Math.round(ex.fileSize / 1024)} KB
                       </div>
                     </div>
                     <a
                       href={`/api/exports/${ex.id}/download`}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold shrink-0"
+                      className="inline-flex items-center justify-center gap-1 px-3.5 min-h-[38px] rounded-lg bg-slate-900 text-white text-xs font-semibold shrink-0 w-full sm:w-auto"
                     >
                       <Download className="w-3.5 h-3.5" /> Download
                     </a>
@@ -936,7 +1018,7 @@ export function DashboardClient({
         {/* TEMPLATES GALLERY */}
         {nav === 'templates' && (
           <section className="space-y-4">
-            <h2 className="text-lg font-bold text-slate-900">Print-Ready A4 Templates</h2>
+            <h1 className="text-lg font-bold text-slate-900">Print-Ready A4 Templates</h1>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {initialTemplates.map((tpl) => (
                 <div key={tpl.id} className="p-4 rounded-2xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
@@ -947,11 +1029,12 @@ export function DashboardClient({
                     <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">
                       {tpl.previewBadge}
                     </span>
-                    <p className="text-xs text-slate-500 mt-2">{tpl.description}</p>
+                    <p className="text-xs text-slate-600 mt-2">{tpl.description}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleCreateProject(tpl.id)}
-                    className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                    className="w-full min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
                   >
                     Use Template
                   </button>
@@ -963,9 +1046,9 @@ export function DashboardClient({
 
         {/* SETTINGS */}
         {nav === 'settings' && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-5 max-w-3xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">Studio & AI Settings</h2>
+          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-5 max-w-3xl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-lg font-bold text-slate-900">Studio &amp; AI Settings</h1>
               <button
                 onClick={() => saveSettings(true)}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
@@ -1153,26 +1236,60 @@ export function DashboardClient({
             </div>
           </section>
         )}
-      </main>
+        </main>
+
+        <footer className="border-t border-slate-200 bg-white px-4 sm:px-6 lg:px-8 py-5 mt-6">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Apna Micro <span className="text-blue-700">· Bade Answers, Chhote Notes. Apna Micro!</span>
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                AI-powered 1–4 column A4 Micro Notes Studio · Vector PDF &amp; Ultra-HD PNG Export
+              </p>
+            </div>
+            <nav aria-label="Footer links" className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-slate-700">
+              <Link href="/features" className="hover:text-blue-700 py-1">
+                Features
+              </Link>
+              <Link href="/about" className="hover:text-blue-700 py-1">
+                About
+              </Link>
+              <Link href="/contact" className="hover:text-blue-700 py-1">
+                Contact
+              </Link>
+            </nav>
+          </div>
+        </footer>
+      </div>
 
       {/* QUICK ACTION MODAL */}
       {modalMode && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">
                 {modalMode === 'create' && 'Create New Micro Notes'}
                 {modalMode === 'pdf' && 'Import PDF (Vector or Scanned OCR)'}
                 {modalMode === 'images' && 'Import Images (Batch OCR)'}
                 {modalMode === 'paste-q' && 'Paste Examination Questions'}
                 {modalMode === 'paste-a' && 'Paste Existing Answers / Q&A'}
-              </h3>
-              <button onClick={() => setModalMode(null)} className="p-1 text-slate-500">
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalMode(null)}
+                aria-label="Close modal"
+                className="p-2 text-slate-600 hover:text-slate-900 rounded-lg"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="space-y-3 text-sm sm:text-xs">
               <div>
                 <label className="font-semibold text-slate-700">Project Title</label>
                 <input

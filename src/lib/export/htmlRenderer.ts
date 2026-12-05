@@ -191,13 +191,13 @@ export function renderProjectToPrintHtml(project: Project, existingLayout?: Layo
       const headerHtml = ps.showHeaderTitle
         ? `<div class="page-header" style="height:${layout.headerHeightMm}mm;border-bottom:0.6px solid ${dividerColor};display:flex;justify-content:space-between;align-items:center;font-size:8pt;font-family:${fontStack};color:#000000;margin-bottom:1.5mm;">
             <span style="font-weight:700;">${escapeHtml(project.title)}</span>
-            <span>${escapeHtml(project.subject || 'Micro Notes · A4 Study Sheet')}</span>
+            <span>${escapeHtml(project.subject || 'Apna Micro · A4 Study Sheet')}</span>
           </div>`
         : '';
 
       const footerHtml = ps.showPageNumbers
         ? `<div class="page-footer" style="height:${layout.footerHeightMm}mm;border-top:0.5px solid ${dividerColor};display:flex;justify-content:space-between;align-items:center;font-size:7.5pt;font-family:${fontStack};color:#171717;margin-top:1.5mm;">
-            <span>Micro Notes · A4 (210 × 297 mm)</span>
+            <span>Apna Micro · A4 (210 × 297 mm)</span>
             <span>Page ${page.pageNumber} of ${layout.totalPages}</span>
           </div>`
         : '';
