@@ -12,6 +12,7 @@ import {
   Columns,
   Copy,
   Download,
+  Eye,
   ExternalLink,
   FileImage,
   FilePlus2,
@@ -172,6 +173,10 @@ export function EditorClient({
   } | null>(null);
   const [lastPngExport, setLastPngExport] = useState<ClientPngExportResult | null>(null);
   const [pdfModalUrl, setPdfModalUrl] = useState<string | null>(null);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [printPreviewZoom, setPrintPreviewZoom] = useState<'fit' | 0.5 | 0.75 | 1>('fit');
+  const printWrapRef = useRef<HTMLDivElement | null>(null);
+  const [printContainerWidth, setPrintContainerWidth] = useState(820);
 
   // Custom template modal
   const [newTplName, setNewTplName] = useState('');
@@ -182,11 +187,26 @@ export function EditorClient({
       if (e.key === 'Escape') {
         setCombineEntryId(null);
         setPdfModalUrl(null);
+        setPrintPreviewOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!printPreviewOpen) return;
+    const el = printWrapRef.current;
+    if (!el) return;
+    setPrintContainerWidth(el.clientWidth || 820);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setPrintContainerWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [printPreviewOpen]);
 
   // Measure center canvas container for Fit-Width / Fit-Page
   useEffect(() => {
@@ -1967,6 +1987,16 @@ export function EditorClient({
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
+              onClick={() => setPrintPreviewOpen(true)}
+              title="A4 Print Preview (210 × 297 mm)"
+              aria-label="A4 Print Preview"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 min-h-[36px] rounded-xl border border-[#111111] bg-white hover:bg-[#F5F5F5] text-[#111111] text-xs font-bold cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#E31E24]" />
+              <span className="hidden sm:inline">Preview</span>
+            </button>
+            <button
+              type="button"
               disabled={Boolean(exportBusy)}
               onClick={() => handleExportPdf(false)}
               className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
@@ -1975,9 +2005,8 @@ export function EditorClient({
             </button>
             <button
               type="button"
-              disabled={Boolean(exportBusy)}
-              onClick={() => handleExportPdf(true)}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-xs font-bold disabled:opacity-50 cursor-pointer"
+              onClick={() => setPrintPreviewOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-xs font-bold cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" /> Preview / Print
             </button>
@@ -2075,8 +2104,30 @@ export function EditorClient({
     ? layout.pages
     : layout.pages.filter((p) => p.pageNumber === activePageNum);
 
+  const printPreviewProject = useMemo(
+    () => ({
+      ...project,
+      pageSettings: {
+        ...project.pageSettings,
+        paperSize: 'A4' as const,
+        widthMm: 210,
+        heightMm: 297,
+        orientation: 'portrait' as const,
+        showGrid: false,
+      },
+    }),
+    [project]
+  );
+
+  const computedPrintZoom = useMemo(() => {
+    if (typeof printPreviewZoom === 'number') return printPreviewZoom;
+    const pad = printContainerWidth < 640 ? 24 : 56;
+    return Math.max(0.28, Math.min(1.05, (printContainerWidth - pad) / 793.7));
+  }, [printPreviewZoom, printContainerWidth]);
+
   return (
-    <div className="h-dvh flex flex-col bg-[#EBEBEB] text-[#111111] overflow-hidden">
+    <>
+    <div className="h-dvh flex flex-col bg-[#EBEBEB] text-[#111111] overflow-hidden am-no-print">
       {/* Top Studio Bar */}
       <header className="bg-white border-b border-[#E5E5E5] shrink-0 shadow-xs">
         <div className="h-1 w-full bg-[#E31E24]" aria-hidden="true" />
@@ -2156,6 +2207,16 @@ export function EditorClient({
               className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5E5] bg-white hover:border-[#111111] text-[#111111] cursor-pointer"
             >
               <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintPreviewOpen(true)}
+              title="A4 Print Preview (210 × 297 mm)"
+              aria-label="A4 Print Preview"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 min-h-[36px] rounded-xl border border-[#111111] bg-white hover:bg-[#F5F5F5] text-[#111111] text-xs font-bold cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#E31E24]" />
+              <span className="hidden sm:inline">Preview</span>
             </button>
             <button
               type="button"
@@ -2264,6 +2325,15 @@ export function EditorClient({
             </div>
 
             <div className="flex items-center gap-1 sm:gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPrintPreviewOpen(true)}
+                title="Preview how A4 sheet will look when printed"
+                className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg border border-[#111111] bg-white hover:bg-[#F5F5F5] text-[#111111] text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5 text-[#E31E24]" />
+                <span>Print Preview</span>
+              </button>
               <button
                 type="button"
                 title="Remove Line Space (Ultra-Dense Micro Mode)"
@@ -2669,6 +2739,122 @@ export function EditorClient({
           </div>
         </div>
       )}
+
+      {/* Dedicated True A4 Print Preview Modal */}
+      {printPreviewOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="A4 Print Preview"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4 am-no-print"
+        >
+          <div className="bg-white border border-[#E5E5E5] rounded-2xl w-full max-w-5xl h-[94dvh] sm:h-[92dvh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 bg-[#FAFAFA] shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <BrandMark variant="symbol" compact />
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-extrabold text-[#111111] flex items-center gap-1.5 flex-wrap">
+                    <span>Print Preview</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold">
+                      A4 · 210 × 297 mm
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#525252] truncate">
+                    {layout.totalPages} A4 sheet{layout.totalPages === 1 ? '' : 's'} · {project.pageSettings.columns} Columns · {project.textStyle.fontSize}pt{project.pageSettings.removeLineSpace ? ' · No Line Space' : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Print preview zoom"
+                  value={typeof printPreviewZoom === 'number' ? String(printPreviewZoom) : printPreviewZoom}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPrintPreviewZoom(v === 'fit' ? 'fit' : (Number(v) as 0.5 | 0.75 | 1));
+                  }}
+                  className="text-xs px-2 h-8 border border-[#D4D4D4] rounded-lg bg-white text-[#111111] font-bold"
+                >
+                  <option value="fit">Fit A4 Sheet</option>
+                  <option value="0.5">50%</option>
+                  <option value="0.75">75%</option>
+                  <option value="1">100% Actual A4</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print A4
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(exportBusy)}
+                  onClick={() => handleExportPdf(false)}
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#111111] hover:bg-[#262626] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden xs:inline">Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(exportBusy)}
+                  onClick={() => handleExportPdf(true)}
+                  className="hidden sm:inline-flex items-center gap-1 px-2.5 h-8 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] text-[#111111] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Vector PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintPreviewOpen(false)}
+                  aria-label="Close print preview"
+                  className="p-1.5 text-[#525252] hover:text-[#E31E24] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={printWrapRef}
+              className="flex-1 overflow-auto bg-[#D4D4D4]/75 p-3 sm:p-6 flex flex-col items-center gap-6"
+            >
+              {layout.pages.map((pg) => (
+                <div key={pg.pageNumber} className="flex flex-col items-center gap-1.5 shrink-0">
+                  <div className="text-[11px] font-bold text-[#111111] bg-white/95 border border-[#D4D4D4] px-2.5 py-0.5 rounded-full shadow-2xs">
+                    Page {pg.pageNumber} of {layout.totalPages} · A4 Portrait (210 × 297 mm)
+                  </div>
+                  <div className="shadow-xl ring-1 ring-black/15 bg-white">
+                    <A4PagePreview
+                      project={printPreviewProject}
+                      layout={layout}
+                      page={pg}
+                      zoom={computedPrintZoom}
+                      selectedEntryId={null}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+
+    {/* Hidden native-A4 print target rendered cleanly at exact 210 × 297 mm when printing */}
+    <div className="hidden print:block am-print-pages">
+      {layout.pages.map((pg) => (
+        <div key={`print-${pg.pageNumber}`} className="am-print-page">
+          <A4PagePreview
+            project={printPreviewProject}
+            layout={layout}
+            page={pg}
+            zoom={1}
+            selectedEntryId={null}
+          />
+        </div>
+      ))}
+    </div>
+    </>
   );
 }
