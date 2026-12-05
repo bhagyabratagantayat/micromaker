@@ -120,7 +120,7 @@ export function DashboardClient() {
   // Create / Paste / Import form state
   const [newTitle, setNewTitle] = useState('');
   const [newSubject, setNewSubject] = useState('');
-  const [newTemplateId, setNewTemplateId] = useState('compact-4col');
+  const [newTemplateId, setNewTemplateId] = useState('classic-handmade-micro');
   const [pastedText, setPastedText] = useState('');
   const [defaultMarks, setDefaultMarks] = useState(8);
   const [enableScannedOcr, setEnableScannedOcr] = useState(true);
@@ -1453,11 +1453,12 @@ export function DashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label className="font-bold text-[#111111]">Default Font Size (7–24)</label>
+                  <label className="font-bold text-[#111111]">Default Font Size (3–24 pt)</label>
                   <input
                     type="number"
-                    min={7}
+                    min={3}
                     max={24}
+                    step={0.5}
                     value={settings.defaultFontSize}
                     onChange={(e) => setSettings({ ...settings, defaultFontSize: Number(e.target.value) })}
                     className={`${AM_CLASSES.input} mt-1`}
@@ -1484,7 +1485,7 @@ export function DashboardClient() {
                   <select
                     value={settings.defaultColumns}
                     onChange={(e) =>
-                      setSettings({ ...settings, defaultColumns: Number(e.target.value) as 1 | 2 | 3 | 4 })
+                      setSettings({ ...settings, defaultColumns: Number(e.target.value) as 1 | 2 | 3 | 4 | 5 | 6 })
                     }
                     className={`${AM_CLASSES.select} mt-1`}
                   >
@@ -1492,6 +1493,8 @@ export function DashboardClient() {
                     <option value={2}>2 Columns</option>
                     <option value={3}>3 Columns</option>
                     <option value={4}>4 Columns</option>
+                    <option value={5}>5 Columns</option>
+                    <option value={6}>6 Columns</option>
                   </select>
                 </div>
                 <div>

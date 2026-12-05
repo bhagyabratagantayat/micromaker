@@ -1,4 +1,4 @@
-export type ColumnCount = 1 | 2 | 3 | 4;
+export type ColumnCount = 1 | 2 | 3 | 4 | 5 | 6;
 export type TextAlignMode = 'left' | 'justify' | 'center';
 export type FontFamilyId = 'times' | 'inter' | 'georgia' | 'mono' | 'arial';
 
@@ -12,13 +12,14 @@ export interface PageSettings {
   columns: ColumnCount;
   layoutMode: LayoutMode;
   packShortQuestions: boolean;
-  maxQuestionsPerColumn: 1 | 2;
+  maxQuestionsPerColumn: 0 | 1 | 2 | 3 | 4;
   minFontSizePt: number;
   questionSpacingPx: number;
   answerSpacingPx: number;
   showHiddenQuestions: boolean;
   columnGapMm: number;
   showColumnDividers: boolean;
+  dividerThicknessPx?: number;
   showGrid: boolean;
   snapToGrid: boolean;
   marginTopMm: number;
@@ -26,6 +27,7 @@ export interface PageSettings {
   marginBottomMm: number;
   marginLeftMm: number;
   compactMode: boolean;
+  removeLineSpace?: boolean;
   showPageNumbers: boolean;
   showHeaderTitle: boolean;
   accentColor: string;
@@ -33,7 +35,7 @@ export interface PageSettings {
 }
 
 export interface TextStyleSettings {
-  fontSize: number; // Default: 13 (range 7..24)
+  fontSize: number; // Default: 7 (range 3..24)
   headingSize: number; // Relative or pt
   fontFamily: FontFamilyId;
   bold: boolean;

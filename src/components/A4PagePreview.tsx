@@ -88,7 +88,8 @@ export function A4PagePreview({
   const baseHeightPx = ps.heightMm * MM_TO_PX;
   const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
   const dividerColor = ps.printMonochrome ? '#262626' : '#A3A3A3';
-  const borderNeutral = ps.printMonochrome ? '#262626' : '#D4D4D4';
+  const borderNeutral = ps.printMonochrome ? '#737373' : '#D4D4D4';
+  const noGap = Boolean(ps.removeLineSpace);
   const headerFont = resolveFontCss(project.textStyle.fontFamily);
 
   const renderBlock = (block: LayoutBlock, insideGroupedSection: boolean) => {
@@ -105,8 +106,8 @@ export function A4PagePreview({
       backgroundColor:
         !ps.printMonochrome && s.highlightColor !== 'transparent' ? s.highlightColor : undefined,
       textAlign: s.textAlign,
-      padding: `${s.paddingPx}px`,
-      margin: `${s.marginPx}px 0 ${s.paragraphSpacing}px 0`,
+      padding: noGap ? 0 : `${s.paddingPx}px`,
+      margin: noGap ? 0 : `${s.marginPx}px 0 ${s.paragraphSpacing}px 0`,
       fontWeight: s.bold ? 700 : 400,
       fontStyle: s.italic ? 'italic' : 'normal',
       textDecoration: s.underline ? 'underline' : 'none',
@@ -135,19 +136,19 @@ export function A4PagePreview({
           {...dragProps}
           style={{
             ...commonStyle,
-            paddingTop: '2px',
+            paddingTop: noGap ? 0 : '2px',
             marginTop: 0,
           }}
         >
           {block.moduleName && (
             <div
               style={{
-                fontSize: `${Math.max(7, s.fontSizePt * 0.85)}pt`,
+                fontSize: `${Math.max(3, s.fontSizePt * 0.85)}pt`,
                 fontWeight: 700,
                 textTransform: 'uppercase',
                 letterSpacing: '0.3px',
                 color: accent,
-                marginBottom: '1.5px',
+                marginBottom: noGap ? 0 : '1.5px',
               }}
             >
               {block.moduleName}
@@ -156,34 +157,65 @@ export function A4PagePreview({
           {block.title && (
             <div
               style={{
-                fontSize: `${s.fontSizePt >= 12 ? Math.max(8, s.fontSizePt * 0.9) : s.headingSizePt}pt`,
+                fontSize: `${s.fontSizePt >= 12 ? Math.max(7, s.fontSizePt * 0.95) : s.headingSizePt}pt`,
                 fontWeight: 700,
                 textTransform: 'uppercase',
                 color: accent,
-                marginBottom: '2px',
-                lineHeight: 1.18,
+                marginBottom: noGap ? 0 : '1.5px',
+                lineHeight: noGap ? 1.02 : 1.12,
                 overflowWrap: 'anywhere',
               }}
             >
               {block.title}
             </div>
           )}
-          <div style={{ fontWeight: 700, lineHeight: 1.22 }}>{block.text}</div>
-          <div
-            style={{
-              fontSize: `${Math.max(7, s.fontSizePt * 0.9)}pt`,
-              marginTop: '2px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              borderBottom: `0.6px solid ${borderNeutral}`,
-              paddingBottom: '1.5px',
-            }}
-          >
-            <span>
-              <strong>Marks:</strong> {block.marks ?? 8}
-            </span>
-            <span style={{ fontWeight: 700 }}>Answer:</span>
-          </div>
+          {block.text && (
+            <div style={{ fontWeight: ps.printMonochrome ? 600 : 700, lineHeight: noGap ? s.lineHeight : 1.15 }}>
+              {block.text}
+            </div>
+          )}
+          {noGap ? (
+            <div
+              style={{
+                fontSize: `${Math.max(3, s.fontSizePt * 0.92)}pt`,
+                lineHeight: 1.02,
+                marginTop: '0.5px',
+                borderBottom: `0.4px solid ${borderNeutral}`,
+                paddingBottom: '0.5px',
+                display: 'flex',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span>
+                <strong>Marks:</strong> {block.marks ?? 8}
+              </span>
+              <span style={{ fontWeight: 600 }}>Answer:</span>
+            </div>
+          ) : (
+            <>
+              <div
+                style={{
+                  fontSize: `${Math.max(5, s.fontSizePt * 0.92)}pt`,
+                  marginTop: '1.5px',
+                  borderBottom: `0.5px solid ${borderNeutral}`,
+                  paddingBottom: '1px',
+                }}
+              >
+                <strong>Marks:</strong> {block.marks ?? 8}
+              </div>
+              <div
+                style={{
+                  fontSize: `${Math.max(5, s.fontSizePt * 0.92)}pt`,
+                  marginTop: '1.5px',
+                  paddingBottom: '1px',
+                  borderBottom: `0.4px solid ${ps.printMonochrome ? '#B5B5B5' : borderNeutral}`,
+                  fontWeight: 600,
+                }}
+              >
+                Answer:
+              </div>
+            </>
+          )}
         </div>
       );
     }
@@ -195,13 +227,14 @@ export function A4PagePreview({
           {...dragProps}
           style={{
             fontFamily: fontCss,
-            fontSize: `${Math.max(7, s.fontSizePt * 0.88)}pt`,
+            fontSize: `${Math.max(3, s.fontSizePt * 0.88)}pt`,
             fontWeight: 700,
             fontStyle: 'italic',
             color: accent,
-            borderBottom: `0.5px solid ${borderNeutral}`,
-            marginBottom: '3px',
-            paddingBottom: '1px',
+            borderBottom: `0.4px solid ${borderNeutral}`,
+            marginBottom: noGap ? 0 : '2px',
+            paddingBottom: noGap ? 0 : '1px',
+            lineHeight: noGap ? 1.02 : undefined,
             cursor: onSelectEntry ? 'pointer' : 'default',
           }}
         >
@@ -217,10 +250,10 @@ export function A4PagePreview({
           {...dragProps}
           style={{
             ...commonStyle,
-            fontWeight: 700,
+            fontWeight: ps.printMonochrome ? 600 : 700,
             color: accent,
-            marginTop: `${Math.max(2, s.paragraphSpacing + 1)}px`,
-            marginBottom: '1px',
+            marginTop: noGap ? 0 : `${Math.max(1.5, s.paragraphSpacing)}px`,
+            marginBottom: noGap ? 0 : '0.5px',
           }}
         >
           {block.text}
@@ -236,9 +269,11 @@ export function A4PagePreview({
           style={{
             ...commonStyle,
             fontWeight: 600,
-            padding: '2px 4px',
-            borderLeft: `1.5px solid ${accent}`,
-            backgroundColor: ps.printMonochrome ? '#ffffff' : '#eff6ff',
+            padding: ps.printMonochrome ? undefined : '2px 4px',
+            borderLeft: ps.printMonochrome ? undefined : `1.5px solid ${accent}`,
+            backgroundColor: ps.printMonochrome ? 'transparent' : '#F5F5F5',
+            marginTop: noGap ? 0 : (ps.printMonochrome ? '1px' : undefined),
+            marginBottom: noGap ? 0 : (ps.printMonochrome ? '1px' : commonStyle.marginBottom),
           }}
         >
           {block.text}
@@ -253,7 +288,10 @@ export function A4PagePreview({
           {...dragProps}
           style={{
             ...commonStyle,
-            paddingLeft: `${s.paddingPx + 5}px`,
+            paddingTop: 0,
+            paddingBottom: 0,
+            margin: noGap ? 0 : `${s.marginPx}px 0 ${Math.max(0.25, s.paragraphSpacing * 0.3)}px 0`,
+            paddingLeft: noGap ? 0 : `${s.paddingPx + (ps.printMonochrome ? 1 : 4)}px`,
           }}
         >
           {block.text}
@@ -321,15 +359,15 @@ export function A4PagePreview({
     const firstStyle = group.blocks[0]?.style;
     return (
       <div
-        key={group.entryId}
+        key={`${group.entryId}-${gIdx}`}
         onClick={() => onSelectEntry?.(group.entryId)}
         onPointerDown={(ev) => {
           if (firstStyle) startBlockDrag(ev, group.entryId, firstStyle.offsetX, firstStyle.offsetY);
         }}
         style={{
-          borderTop: gIdx > 0 ? `0.75px solid ${ps.printMonochrome ? '#171717' : '#A3A3A3'}` : undefined,
-          paddingTop: gIdx > 0 ? '4px' : undefined,
-          marginBottom: gIdx < totalGroups - 1 ? `${ps.questionSpacingPx ?? 6}px` : undefined,
+          borderTop: gIdx > 0 && !group.isContinuation ? `0.5px solid ${ps.printMonochrome ? '#404040' : '#A3A3A3'}` : undefined,
+          paddingTop: gIdx > 0 && !group.isContinuation ? `${noGap ? 1 : Math.max(2, Math.round((ps.questionSpacingPx ?? 4) * 0.6))}px` : undefined,
+          marginBottom: gIdx < totalGroups - 1 ? `${noGap ? 1 : (ps.questionSpacingPx ?? 4)}px` : undefined,
           outline: isSelected ? '1.5px dashed #E31E24' : undefined,
           outlineOffset: isSelected ? '1.5px' : undefined,
           cursor: isSelected && onDragEntryOffset ? 'move' : onSelectEntry ? 'pointer' : 'default',
@@ -400,10 +438,11 @@ export function A4PagePreview({
         >
           {page.columns.map((col, idx) => {
             const hasRight = idx < page.columns.length - 1;
+            const dividerPx = Math.max(0.3, Math.min(2.5, ps.dividerThicknessPx ?? 0.4));
             const dividerStyle: React.CSSProperties =
               ps.showColumnDividers && hasRight
                 ? {
-                    borderRight: `0.6px solid ${dividerColor}`,
+                    borderRight: `${dividerPx}px solid ${dividerColor}`,
                     paddingRight: `${ps.columnGapMm / 2}mm`,
                     marginRight: `${ps.columnGapMm / 2}mm`,
                   }

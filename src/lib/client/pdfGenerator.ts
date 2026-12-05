@@ -251,20 +251,21 @@ function drawSafeLine(
   availWidthPt: number,
   underline = false
 ) {
+  const safeText = text.replace(/\t+/g, ' ');
   let drawX = x;
-  const w = safeMeasure(font, text, size);
+  const w = safeMeasure(font, safeText, size);
   if (align === 'center') {
     drawX = x + Math.max(0, (availWidthPt - w) / 2);
   } else if (align === 'right') {
     drawX = x + Math.max(0, availWidthPt - w);
   }
   try {
-    page.drawText(text, { x: drawX, y, size, font, color });
+    page.drawText(safeText, { x: drawX, y, size, font, color });
   } catch {
-    const asciiFallback = text.replace(/[^\x20-\x7E]/g, '?');
+    const asciiFallback = safeText.replace(/[^\x20-\x7E]/g, '?');
     page.drawText(asciiFallback, { x: drawX, y, size, font, color });
   }
-  if (underline && text.trim()) {
+  if (underline && safeText.trim()) {
     page.drawLine({
       start: { x: drawX, y: y - 1.2 },
       end: { x: drawX + Math.min(availWidthPt, w), y: y - 1.2 },
@@ -367,12 +368,12 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
   const marginBottomPt = ps.marginBottomMm * MM_TO_PT;
   const colGapPt = ps.columnGapMm * MM_TO_PT;
   const colWidthPt = layout.columnWidthMm * MM_TO_PT;
-  const headerReservePt = ps.showHeaderTitle ? (layout.headerHeightMm + 1.8) * MM_TO_PT : 0;
-  const footerReservePt = ps.showPageNumbers ? (layout.footerHeightMm + 1.8) * MM_TO_PT : 0;
+  const headerReservePt = ps.showHeaderTitle ? (layout.headerHeightMm + 1.5) * MM_TO_PT : 0;
+  const footerReservePt = ps.showPageNumbers ? (layout.footerHeightMm + 1.5) * MM_TO_PT : 0;
 
   const accentColor = hexToRgb(ps.printMonochrome ? '#000000' : ps.accentColor);
-  const dividerColor = hexToRgb(ps.printMonochrome ? '#262626' : '#94a3b8');
-  const borderNeutral = hexToRgb(ps.printMonochrome ? '#262626' : '#cbd5e1');
+  const dividerColor = hexToRgb(ps.printMonochrome ? '#262626' : '#A3A3A3');
+  const borderNeutral = hexToRgb(ps.printMonochrome ? '#737373' : '#CBD5E1');
 
   for (const packedPage of layout.pages) {
     const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
@@ -440,10 +441,11 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
 
       if (ps.showColumnDividers && cIdx < packedPage.columns.length - 1) {
         const divX = colLeftPt + colWidthPt + colGapPt / 2;
+        const dividerPt = Math.max(0.3, Math.min(2.5, ps.dividerThicknessPx ?? 0.4)) * 0.75;
         page.drawLine({
           start: { x: divX, y: colTopY },
           end: { x: divX, y: colBottomY },
-          thickness: 0.6,
+          thickness: dividerPt,
           color: dividerColor,
         });
       }
@@ -452,24 +454,24 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
       const groups =
         col.questionGroups && col.questionGroups.length > 0
           ? col.questionGroups
-          : [{ entryId: 'flow', questionNumber: '', marks: 8, estimatedHeightPx: 0, exceedsColumnHeight: false, blocks: col.blocks }];
+          : [{ entryId: 'flow', questionNumber: '', marks: 8, estimatedHeightPx: 0, exceedsColumnHeight: false, isContinuation: false, blocks: col.blocks }];
 
       for (let gIdx = 0; gIdx < groups.length; gIdx++) {
         const group = groups[gIdx];
-        if (col.questionGroups && col.questionGroups.length > 0 && gIdx > 0) {
-          if (cursorY - 6 > colBottomY) {
+        if (col.questionGroups && col.questionGroups.length > 0 && gIdx > 0 && !group.isContinuation) {
+          if (cursorY - 5 > colBottomY) {
             page.drawLine({
-              start: { x: colLeftPt, y: cursorY - 2 },
-              end: { x: colLeftPt + colWidthPt, y: cursorY - 2 },
-              thickness: 0.7,
-              color: hexToRgb(ps.printMonochrome ? '#171717' : '#94a3b8'),
+              start: { x: colLeftPt, y: cursorY - 1.5 },
+              end: { x: colLeftPt + colWidthPt, y: cursorY - 1.5 },
+              thickness: 0.45,
+              color: hexToRgb(ps.printMonochrome ? '#404040' : '#A3A3A3'),
             });
-            cursorY -= 5;
+            cursorY -= ps.removeLineSpace ? 1 : Math.max(2, Math.round((ps.questionSpacingPx ?? 4) * 0.6) * 0.75);
           }
         }
 
         for (const block of group.blocks) {
-          if (cursorY <= colBottomY + 4) break;
+          if (cursorY <= colBottomY + 2) break;
           cursorY = renderBlockToPdf(
             page,
             block,
@@ -480,13 +482,14 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
             accentColor,
             borderNeutral,
             Boolean(ps.printMonochrome),
+            Boolean(ps.removeLineSpace),
             fonts,
             imageCache
           );
         }
 
         if (col.questionGroups && col.questionGroups.length > 0 && gIdx < groups.length - 1) {
-          cursorY -= Math.max(2, (ps.questionSpacingPx ?? 6) * 0.72);
+          cursorY -= ps.removeLineSpace ? 1 : Math.max(1.5, (ps.questionSpacingPx ?? 4) * 0.75);
         }
       }
     }
@@ -525,15 +528,16 @@ function renderBlockToPdf(
   accent: ReturnType<typeof rgb>,
   borderNeutral: ReturnType<typeof rgb>,
   printMonochrome: boolean,
+  removeLineSpace: boolean,
   fonts: LoadedFontBundle,
   imageCache: Map<string, PDFImage>
 ): number {
   const s = block.style;
-  const padPt = s.paddingPx * 0.72;
-  const marPt = s.marginPx * 0.72;
-  const paraGapPt = s.paragraphSpacing * 0.72;
-  const oxPt = (s.offsetX || 0) * 0.72;
-  const oyPt = -(s.offsetY || 0) * 0.72;
+  const padPt = removeLineSpace ? 0 : s.paddingPx * 0.75;
+  const marPt = removeLineSpace ? 0 : s.marginPx * 0.75;
+  const paraGapPt = removeLineSpace ? 0 : s.paragraphSpacing * 0.75;
+  const oxPt = (s.offsetX || 0) * 0.75;
+  const oyPt = -(s.offsetY || 0) * 0.75;
   const textColor = hexToRgb(printMonochrome ? '#000000' : s.textColor);
 
   const availW = Math.max(24, colWidthPt - padPt * 2 - marPt * 2);
@@ -562,68 +566,100 @@ function renderBlockToPdf(
   };
 
   if (block.kind === 'question-header') {
-    y -= 1.5;
+    y -= removeLineSpace ? 0.5 : 1;
     if (block.moduleName) {
-      drawWrapped(block.moduleName.toUpperCase(), Math.max(7, s.fontSizePt * 0.85), true, false, accent, 'left', 0, false);
-      y -= 1;
+      drawWrapped(block.moduleName.toUpperCase(), Math.max(3, s.fontSizePt * 0.85), true, false, accent, 'left', 0, false);
+      y -= removeLineSpace ? 0 : 1;
     }
     if (block.title) {
-      const tSize = s.fontSizePt >= 12 ? Math.max(8, s.fontSizePt * 0.9) : s.headingSizePt;
+      const tSize = s.fontSizePt >= 12 ? Math.max(7, s.fontSizePt * 0.95) : s.headingSizePt;
       drawWrapped(block.title.toUpperCase(), tSize, true, false, accent, 'left', 0, false);
-      y -= 1.5;
+      y -= removeLineSpace ? 0 : 1;
     }
-    drawWrapped(block.text, s.fontSizePt, true, false, textColor, 'left', 0, false);
-    const metaSize = Math.max(7, s.fontSizePt * 0.88);
-    if (y - metaSize * 1.2 >= minY) {
+    if (block.text) {
+      const qBold = !printMonochrome || !block.title;
+      drawWrapped(block.text, s.fontSizePt, qBold, false, textColor, 'left', 0, false);
+    }
+    const metaSize = Math.max(3, s.fontSizePt * 0.92);
+    if (removeLineSpace) {
+      if (y - metaSize * 1.1 >= minY) {
+        const mY = y - metaSize * 0.85;
+        const mText = `Marks: ${block.marks ?? 8}`;
+        const mFont = pickFont(mText, s.fontFamily, false, false, fonts);
+        drawSafeLine(page, mText, baseX, mY, metaSize, mFont, textColor, 'left', availW * 0.55);
+        drawSafeLine(page, 'Answer:', baseX + availW * 0.5, mY, metaSize, mFont, textColor, 'right', availW * 0.5);
+        y -= metaSize * 1.05;
+        page.drawLine({
+          start: { x: baseX, y: y + 0.5 },
+          end: { x: baseX + availW, y: y + 0.5 },
+          thickness: 0.35,
+          color: borderNeutral,
+        });
+        y -= 1;
+      }
+    } else if (y - metaSize * 2.0 >= minY) {
       const mY = y - metaSize * 0.85;
       const mText = `Marks: ${block.marks ?? 8}`;
-      const mFont = pickFont(mText, s.fontFamily, true, false, fonts);
-      drawSafeLine(page, mText, baseX, mY, metaSize, mFont, textColor, 'left', availW * 0.6);
-      drawSafeLine(page, 'Answer:', baseX + availW * 0.55, mY, metaSize, mFont, textColor, 'right', availW * 0.45);
+      const mFont = pickFont(mText, s.fontFamily, !printMonochrome, false, fonts);
+      drawSafeLine(page, mText, baseX, mY, metaSize, mFont, textColor, 'left', availW);
       y -= metaSize * 1.15;
       page.drawLine({
         start: { x: baseX, y: y + 1 },
         end: { x: baseX + availW, y: y + 1 },
-        thickness: 0.6,
+        thickness: 0.45,
         color: borderNeutral,
       });
-      y -= 2.5;
+      y -= 2;
+      const aY = y - metaSize * 0.85;
+      const aFont = pickFont('Answer:', s.fontFamily, !printMonochrome, false, fonts);
+      drawSafeLine(page, 'Answer:', baseX, aY, metaSize, aFont, textColor, 'left', availW);
+      y -= metaSize * 1.15;
+      page.drawLine({
+        start: { x: baseX, y: y + 1 },
+        end: { x: baseX + availW, y: y + 1 },
+        thickness: 0.35,
+        color: hexToRgb(printMonochrome ? '#B5B5B5' : '#CBD5E1'),
+      });
+      y -= 1.5;
     }
     return y - paraGapPt;
   }
 
   if (block.kind === 'continuation-header') {
-    const cSize = Math.max(7, s.fontSizePt * 0.88);
+    const cSize = Math.max(3, s.fontSizePt * 0.88);
     drawWrapped(block.text, cSize, true, true, accent, 'left', 0, false);
     page.drawLine({
       start: { x: baseX, y: y + 1 },
       end: { x: baseX + availW, y: y + 1 },
-      thickness: 0.5,
+      thickness: 0.4,
       color: borderNeutral,
     });
-    return y - 2.5;
+    return y - (removeLineSpace ? 1 : 2);
   }
 
   if (block.kind === 'section-heading') {
-    y -= 1;
+    if (!removeLineSpace) y -= 0.75;
     drawWrapped(block.text, s.fontSizePt, true, false, accent, s.textAlign, 0, s.underline);
-    return y - Math.max(1, paraGapPt * 0.6);
+    return y - (removeLineSpace ? 0 : Math.max(0.75, paraGapPt * 0.6));
   }
 
   if (block.kind === 'formula') {
+    if (printMonochrome || removeLineSpace) {
+      if (!removeLineSpace) y -= 0.75;
+      drawWrapped(block.text, s.fontSizePt, true, false, textColor, s.textAlign, 0, false);
+      return y - (removeLineSpace ? 0 : Math.max(0.75, paraGapPt));
+    }
     const startRectY = y;
     const fLines = wrapTextToWidth(block.text, availW - 8, s.fontSizePt, s.fontFamily, true, false, fonts);
     const boxH = fLines.length * (s.fontSizePt * s.lineHeight) + 4;
     if (y - boxH >= minY) {
-      if (!printMonochrome) {
-        page.drawRectangle({
-          x: baseX,
-          y: startRectY - boxH,
-          width: availW,
-          height: boxH,
-          color: rgb(0.937, 0.965, 1),
-        });
-      }
+      page.drawRectangle({
+        x: baseX,
+        y: startRectY - boxH,
+        width: availW,
+        height: boxH,
+        color: rgb(0.96, 0.96, 0.96),
+      });
       page.drawLine({
         start: { x: baseX, y: startRectY },
         end: { x: baseX, y: startRectY - boxH },
@@ -638,8 +674,17 @@ function renderBlockToPdf(
   }
 
   if (block.kind === 'list-item') {
-    drawWrapped(block.text, s.fontSizePt, s.bold, s.italic, textColor, s.textAlign, 4, s.underline);
-    return y - paraGapPt;
+    drawWrapped(
+      block.text,
+      s.fontSizePt,
+      s.bold,
+      s.italic,
+      textColor,
+      s.textAlign,
+      removeLineSpace ? 0 : printMonochrome ? 1 : 4,
+      s.underline
+    );
+    return y - (removeLineSpace ? 0 : Math.max(0.2, paraGapPt * 0.3));
   }
 
   if (block.kind === 'diagram' && block.diagram) {
@@ -659,8 +704,8 @@ function renderBlockToPdf(
               ? baseX + (availW - drawW)
               : baseX + (availW - drawW) / 2;
         page.drawImage(img, {
-          x: alignX + (d.offsetX || 0) * 0.72,
-          y: y - targetH - (d.offsetY || 0) * 0.72,
+          x: alignX + (d.offsetX || 0) * 0.75,
+          y: y - targetH - (d.offsetY || 0) * 0.75,
           width: drawW,
           height: targetH,
         });
@@ -668,7 +713,7 @@ function renderBlockToPdf(
       }
     }
     if (d.caption) {
-      const cSize = Math.max(7, s.fontSizePt * 0.84);
+      const cSize = Math.max(5, s.fontSizePt * 0.84);
       drawWrapped(d.caption, cSize, false, true, textColor, 'center', 0, false);
     }
     return y - 4;

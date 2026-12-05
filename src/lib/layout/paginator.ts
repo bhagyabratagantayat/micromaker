@@ -60,6 +60,7 @@ export interface QuestionGroup {
   marks: number;
   estimatedHeightPx: number;
   exceedsColumnHeight: boolean;
+  isContinuation?: boolean;
   blocks: LayoutBlock[];
 }
 
@@ -125,29 +126,40 @@ export function resolveFontCss(family: FontFamilyId): string {
 export function getCharWidthFactor(family: FontFamilyId, isUppercase = false): number {
   const base =
     family === 'times'
-      ? 0.44
+      ? 0.432
       : family === 'georgia'
-        ? 0.47
+        ? 0.46
         : family === 'mono'
           ? 0.58
           : family === 'arial'
-            ? 0.49
-            : 0.49;
+            ? 0.475
+            : 0.475;
   return isUppercase ? base * 1.24 : base;
+}
+
+export function normalizeMicroText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\t+/g, ': ')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/(^|[\s(>])\*([^*\n]+?)\*(?=[\s.,;:?!)]|$)/gm, '$1$2')
+    .replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s.,;:?!)]|$)/gm, '$1$2');
 }
 
 export function mergeEffectiveStyle(
   base: TextStyleSettings,
   override: BlockStyleOverride | undefined,
   printMonochrome: boolean,
-  minFontSizePt = 7,
-  answerSpacingPx?: number
+  minFontSizePt = 3,
+  answerSpacingPx?: number,
+  removeLineSpace = false
 ): EffectiveBlockStyle {
-  const minSz = Math.max(7, Math.min(24, minFontSizePt || 7));
-  const fontSizePt = Math.min(24, Math.max(minSz, Number(override?.fontSize ?? base.fontSize ?? 9)));
+  const minSz = Math.max(3, Math.min(24, minFontSizePt || 3));
+  const fontSizePt = Math.min(24, Math.max(minSz, Number(override?.fontSize ?? base.fontSize ?? 7)));
   const headingDiff = (base.headingSize ?? fontSizePt + 0.5) - (base.fontSize ?? fontSizePt);
   const headingSizePt = Math.min(28, Math.max(minSz, fontSizePt + headingDiff));
   const rawColor = override?.textColor ?? base.textColor ?? '#000000';
+  const baseLineHeight = Math.max(0.85, Math.min(2.2, Number(base.lineHeight ?? 1.08)));
   return {
     fontSizePt,
     headingSizePt,
@@ -157,15 +169,33 @@ export function mergeEffectiveStyle(
     underline: override?.underline ?? base.underline ?? false,
     textColor: printMonochrome ? '#000000' : rawColor,
     highlightColor: printMonochrome ? 'transparent' : (override?.highlightColor ?? base.highlightColor ?? 'transparent'),
-    lineHeight: Math.max(1.08, Math.min(2.2, Number(base.lineHeight ?? 1.22))),
+    lineHeight: removeLineSpace ? Math.max(0.85, Math.min(baseLineHeight, 0.96)) : baseLineHeight,
     letterSpacing: Number(base.letterSpacing ?? 0),
-    paragraphSpacing: Math.max(0, Number(answerSpacingPx ?? base.paragraphSpacing ?? 2)),
+    paragraphSpacing: removeLineSpace ? 0 : Math.max(0, Number(answerSpacingPx ?? base.paragraphSpacing ?? 1)),
     textAlign: override?.textAlign ?? base.textAlign ?? 'left',
-    paddingPx: Math.max(0, Number(override?.paddingPx ?? base.paddingPx ?? 2)),
-    marginPx: Math.max(0, Number(override?.marginPx ?? base.marginPx ?? 0)),
+    paddingPx: removeLineSpace ? 0 : Math.max(0, Number(override?.paddingPx ?? base.paddingPx ?? 0)),
+    marginPx: removeLineSpace ? 0 : Math.max(0, Number(override?.marginPx ?? base.marginPx ?? 0)),
     offsetX: Number(override?.offsetX ?? base.offsetX ?? 0),
     offsetY: Number(override?.offsetY ?? base.offsetY ?? 0),
   };
+}
+
+function computeCharsPerLine(
+  fontSizePt: number,
+  fontFamily: FontFamilyId,
+  letterSpacingPx: number,
+  availWidthPx: number,
+  isBold = false,
+  isUppercase = false
+): number {
+  const fontPx = fontSizePt * PT_TO_PX;
+  const avgCharPx = Math.max(
+    1.2,
+    fontPx * getCharWidthFactor(fontFamily, isUppercase) * (isBold ? 1.04 : 1.0) +
+      Math.max(-0.25, Math.min(3, letterSpacingPx))
+  );
+  const safeWidth = Math.max(20, availWidthPx * 0.96);
+  return Math.max(6, Math.floor(safeWidth / avgCharPx));
 }
 
 export function estimateWrappedLines(
@@ -178,17 +208,20 @@ export function estimateWrappedLines(
   isUppercase = false
 ): number {
   if (!text.trim()) return 0;
-  const fontPx = fontSizePt * PT_TO_PX;
-  const avgCharPx =
-    fontPx * getCharWidthFactor(fontFamily, isUppercase) * (isBold ? 1.05 : 1.0) + Math.max(0, letterSpacingPx);
-  const safeWidth = Math.max(24, availWidthPx * 0.94);
-  const charsPerLine = Math.max(6, Math.floor(safeWidth / Math.max(3, avgCharPx)));
+  const charsPerLine = computeCharsPerLine(
+    fontSizePt,
+    fontFamily,
+    letterSpacingPx,
+    availWidthPx,
+    isBold,
+    isUppercase
+  );
 
   let lines = 0;
   for (const para of text.split('\n')) {
     const trimmed = para.trim();
     if (!trimmed) {
-      lines += 0.5;
+      lines += 0.4;
       continue;
     }
     const words = trimmed.split(/\s+/);
@@ -219,8 +252,13 @@ export function estimateWrappedLines(
 function isFormulaLine(line: string): boolean {
   const t = line.trim();
   if (t.length > 90 || t.length < 3) return false;
-  if (/^[A-Za-z][A-Za-z0-9_()\s/]*=\s*[^=]/.test(t) && /[0-9+/*×÷ρπ²³^()-]/.test(t)) return true;
-  if (/^(KE|PE|Pmax|Ns|Betz Limit|Global Radiation|Hour Angle)\s*=/.test(t)) return true;
+  if (/=\s*[A-Za-z][A-Za-z\s.]{5,}$/.test(t) && !/[0-9+/*×÷ρπ²³^()]/.test(t.slice(t.indexOf('=') + 1))) {
+    return false;
+  }
+  if (/^[A-Za-z][A-Za-z0-9_()\s/]*=\s*[^=]/.test(t) && /[0-9+/*×÷ρπ²³^()]/.test(t.slice(t.indexOf('=') + 1))) {
+    return true;
+  }
+  if (/^(KE|PE|Pmax|Betz Limit|Global Radiation|Hour Angle)\s*=/.test(t)) return true;
   return false;
 }
 
@@ -229,7 +267,7 @@ function isHeadingLine(line: string): boolean {
   if (t.length > 78) return false;
   if (/^#{1,3}\s+/.test(t)) return true;
   if (/^\d{1,2}\.\s+[A-Za-z0-9]/.test(t) && !/[.!?]$/.test(t)) return true;
-  if (/^\*[A-Za-z0-9\s/&-]+:\*$/.test(t)) return true;
+  if (/^\*[^*\n]{2,72}:\*$/.test(t)) return true;
   return false;
 }
 
@@ -239,33 +277,40 @@ export function entryToBlocks(
   baseStyle: TextStyleSettings,
   colWidthPx: number
 ): LayoutBlock[] {
+  const noGap = Boolean(pageSettings.removeLineSpace);
   const style = mergeEffectiveStyle(
     baseStyle,
     entry.styleOverrides,
     pageSettings.printMonochrome,
-    pageSettings.minFontSizePt ?? 7,
-    pageSettings.answerSpacingPx
+    pageSettings.minFontSizePt ?? 3.5,
+    pageSettings.answerSpacingPx,
+    noGap
   );
-  const availWidthPx = Math.max(36, colWidthPx - style.paddingPx * 2 - style.marginPx * 2);
+  const availWidthPx = Math.max(30, colWidthPx - style.paddingPx * 2 - style.marginPx * 2);
+  const lineBox = style.fontSizePt * PT_TO_PX * style.lineHeight;
   const blocks: LayoutBlock[] = [];
 
   // 1. Question Header block
-  let headerLines = 0;
+  const cleanTitle = normalizeMicroText(entry.title || '');
+  const cleanQuestionText = normalizeMicroText(entry.questionText || '');
+  let headerPx = noGap ? 1.5 : style.paddingPx * 2 + style.paragraphSpacing + 3;
   if (entry.moduleName) {
-    headerLines += estimateWrappedLines(
-      entry.moduleName.toUpperCase(),
-      style.fontSizePt * 0.9,
+    const modSize = Math.max(3, style.fontSizePt * 0.85);
+    const modLines = estimateWrappedLines(
+      normalizeMicroText(entry.moduleName).toUpperCase(),
+      modSize,
       style.fontFamily,
       style.letterSpacing,
       availWidthPx,
       true,
       true
     );
+    headerPx += modLines * (modSize * PT_TO_PX * (noGap ? 1.0 : 1.15)) + (noGap ? 0.5 : 1.5);
   }
-  if (entry.title) {
-    const titleSz = style.fontSizePt >= 12 ? Math.max(8, style.fontSizePt * 0.9) : style.headingSizePt;
-    headerLines += estimateWrappedLines(
-      entry.title.toUpperCase(),
+  if (cleanTitle) {
+    const titleSz = style.fontSizePt >= 12 ? Math.max(7, style.fontSizePt * 0.92) : style.headingSizePt;
+    const tLines = estimateWrappedLines(
+      cleanTitle.toUpperCase(),
       titleSz,
       style.fontFamily,
       style.letterSpacing,
@@ -273,23 +318,22 @@ export function entryToBlocks(
       true,
       true
     );
+    headerPx += tLines * (titleSz * PT_TO_PX * (noGap ? 1.0 : 1.15)) + (noGap ? 0.5 : 2);
   }
-  const qLine = `${entry.questionNumber ? entry.questionNumber + '. ' : ''}${entry.questionText}`;
-  headerLines += estimateWrappedLines(
+  const qLine = cleanQuestionText
+    ? `${entry.questionNumber ? entry.questionNumber + '. ' : ''}${cleanQuestionText}`
+    : entry.questionNumber || '';
+  const qLines = estimateWrappedLines(
     qLine,
     style.fontSizePt,
     style.fontFamily,
     style.letterSpacing,
     availWidthPx,
-    true
+    false
   );
-  headerLines += 1.6; // Marks + Answer: label + separator
-
-  const headerHeight =
-    headerLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
-    style.paragraphSpacing * 2 +
-    style.paddingPx * 2 +
-    10;
+  headerPx += qLines * lineBox;
+  const metaSize = Math.max(3, style.fontSizePt * 0.92);
+  headerPx += noGap ? metaSize * PT_TO_PX * 1.02 + 1.5 : metaSize * PT_TO_PX * 1.15 * 2 + 4;
 
   blocks.push({
     id: `${entry.id}-hdr`,
@@ -297,11 +341,11 @@ export function entryToBlocks(
     questionNumber: entry.questionNumber,
     kind: 'question-header',
     text: qLine,
-    moduleName: entry.moduleName,
-    title: entry.title,
+    moduleName: entry.moduleName ? normalizeMicroText(entry.moduleName) : '',
+    title: cleanTitle,
     marks: entry.marks,
     style,
-    estimatedHeightPx: Math.ceil(headerHeight),
+    estimatedHeightPx: Math.ceil(headerPx),
   });
 
   // 2. Answer body blocks
@@ -309,11 +353,11 @@ export function entryToBlocks(
   if (ansText) {
     const rawLines = ansText.split('\n');
     for (let idx = 0; idx < rawLines.length; idx++) {
-      const line = rawLines[idx].trim();
-      if (!line) continue;
+      const rawLine = rawLines[idx].trim();
+      if (!rawLine) continue;
 
-      if (isHeadingLine(line)) {
-        const cleanHeading = line.replace(/^#{1,3}\s+/, '').replace(/^\*(.*)\*$/, '$1');
+      if (isHeadingLine(rawLine)) {
+        const cleanHeading = normalizeMicroText(rawLine.replace(/^#{1,3}\s+/, ''));
         const hLines = estimateWrappedLines(
           cleanHeading,
           style.fontSizePt,
@@ -322,11 +366,9 @@ export function entryToBlocks(
           availWidthPx,
           true
         );
-        const hPx =
-          hLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
-          style.paragraphSpacing +
-          style.marginPx * 2 +
-          4;
+        const hPx = noGap
+          ? hLines * lineBox
+          : hLines * lineBox + Math.max(1, style.paragraphSpacing) + style.marginPx * 2 + style.paddingPx * 2 + 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -336,44 +378,41 @@ export function entryToBlocks(
           style,
           estimatedHeightPx: Math.ceil(hPx),
         });
-      } else if (isFormulaLine(line)) {
+      } else if (isFormulaLine(rawLine)) {
+        const cleanFormula = normalizeMicroText(rawLine);
         const fLines = estimateWrappedLines(
-          line,
+          cleanFormula,
           style.fontSizePt,
           style.fontFamily,
           style.letterSpacing,
-          availWidthPx - 8,
+          availWidthPx - (noGap || pageSettings.compactMode ? 0 : 8),
           true
         );
-        const fPx =
-          fLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
-          style.paragraphSpacing +
-          style.paddingPx * 2 +
-          style.marginPx * 2 +
-          6;
+        const fPx = noGap
+          ? fLines * lineBox
+          : fLines * lineBox + style.paragraphSpacing + style.paddingPx * 2 + style.marginPx * 2 + (pageSettings.compactMode ? 2 : 4);
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
           questionNumber: entry.questionNumber,
           kind: 'formula',
-          text: line,
+          text: cleanFormula,
           style,
           estimatedHeightPx: Math.ceil(fPx),
         });
-      } else if (/^([a-z]\)|[-•*]|\d+\))\s+/i.test(line)) {
-        const cleanItem = line.replace(/^\*([^:*]+:)\*\s*/, '$1 ');
+      } else if (/^([a-z]\)|[-•*]|\d+\)|\d+\.\s+(?:\*\*|\*)?[A-Za-z][^:\n]{1,42}:)/i.test(rawLine)) {
+        const cleanItem = normalizeMicroText(rawLine);
         const iLines = estimateWrappedLines(
           cleanItem,
           style.fontSizePt,
           style.fontFamily,
           style.letterSpacing,
-          availWidthPx - 6,
+          availWidthPx - (noGap ? 0 : 2),
           style.bold
         );
-        const iPx =
-          iLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
-          Math.max(1, style.paragraphSpacing * 0.85) +
-          style.marginPx * 2;
+        const iPx = noGap
+          ? iLines * lineBox
+          : iLines * lineBox + Math.max(0.25, style.paragraphSpacing * 0.3) + style.paddingPx * 2 + style.marginPx * 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -384,7 +423,7 @@ export function entryToBlocks(
           estimatedHeightPx: Math.ceil(iPx),
         });
       } else {
-        const cleanPara = line.replace(/\*([^:*]+:)\*/g, '$1');
+        const cleanPara = normalizeMicroText(rawLine);
         const pLines = estimateWrappedLines(
           cleanPara,
           style.fontSizePt,
@@ -393,10 +432,9 @@ export function entryToBlocks(
           availWidthPx,
           style.bold
         );
-        const pPx =
-          pLines * (style.fontSizePt * PT_TO_PX * style.lineHeight) +
-          style.paragraphSpacing +
-          style.marginPx * 2;
+        const pPx = noGap
+          ? pLines * lineBox
+          : pLines * lineBox + style.paragraphSpacing + style.paddingPx * 2 + style.marginPx * 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -415,8 +453,8 @@ export function entryToBlocks(
       questionNumber: entry.questionNumber,
       kind: 'paragraph',
       text: '[Answer pending — click AI Answer or type answer]',
-      style: { ...style, italic: true, textColor: pageSettings.printMonochrome ? '#404040' : '#64748B' },
-      estimatedHeightPx: Math.ceil(style.fontSizePt * PT_TO_PX * style.lineHeight * 2 + 6),
+      style: { ...style, italic: true, textColor: pageSettings.printMonochrome ? '#404040' : '#525252' },
+      estimatedHeightPx: Math.ceil(lineBox * 2 + 4),
     });
   }
 
@@ -434,54 +472,130 @@ export function entryToBlocks(
       text: diag.caption || '',
       diagram: diag,
       style,
-      estimatedHeightPx: Math.ceil(imgH + capH + 10),
+      estimatedHeightPx: Math.ceil(imgH + capH + 8),
     });
   }
 
   return blocks;
 }
 
-interface QuestionUnit {
-  entry: QAEntry;
-  originalIndex: number;
-  priorityTier: number; // 0: >=16m, 1: >=10m, 2: 8m, 3: <=6m
-  allowSharing: boolean;
-  blocks: LayoutBlock[];
-  estimatedHeightPx: number;
-}
+/**
+ * Splits an oversized or column-straddling paragraph / list-item block cleanly along word boundaries
+ * so text never clips at column bottoms and continues neatly into the next column.
+ */
+function splitBlockForHeight(
+  block: LayoutBlock,
+  maxHeightPx: number,
+  colWidthPx: number
+): { fit: LayoutBlock | null; rest: LayoutBlock | null } {
+  if (block.estimatedHeightPx <= maxHeightPx) {
+    return { fit: block, rest: null };
+  }
+  if (
+    block.kind === 'question-header' ||
+    block.kind === 'continuation-header' ||
+    block.kind === 'section-heading' ||
+    block.kind === 'diagram'
+  ) {
+    return { fit: null, rest: block };
+  }
 
-function buildQuestionUnit(
-  entry: QAEntry,
-  originalIndex: number,
-  ps: PageSettings,
-  baseStyle: TextStyleSettings,
-  colWidthPx: number,
-  colHeightPx: number
-): QuestionUnit {
-  const blocks = entryToBlocks(entry, ps, baseStyle, colWidthPx);
-  const spacing = Math.max(2, ps.questionSpacingPx ?? 6);
-  const estimatedHeightPx = blocks.reduce((sum, b) => sum + b.estimatedHeightPx, 0) + spacing;
-  const marks = Number(entry.marks ?? 8);
+  const s = block.style;
+  const availWidthPx = Math.max(
+    24,
+    colWidthPx - s.paddingPx * 2 - s.marginPx * 2 - (block.kind === 'list-item' && s.paragraphSpacing > 0 ? 2 : 0)
+  );
+  const lineBox = s.fontSizePt * PT_TO_PX * s.lineHeight;
+  const gapPx = s.paragraphSpacing === 0
+    ? 0
+    : block.kind === 'list-item'
+      ? Math.max(0.25, s.paragraphSpacing * 0.3)
+      : s.paragraphSpacing;
+  const chromePx = gapPx + s.paddingPx * 2 + s.marginPx * 2;
+  const maxLines = Math.floor((maxHeightPx - chromePx) / lineBox);
+  if (maxLines < (s.paragraphSpacing === 0 ? 1 : 2)) {
+    return { fit: null, rest: block };
+  }
 
-  let priorityTier = 3;
-  if (marks >= 16) priorityTier = 0;
-  else if (marks >= 10) priorityTier = 1;
-  else if (marks >= 8) priorityTier = 2;
+  const words = block.text.split(/\s+/).filter(Boolean);
+  if (words.length < 6) {
+    return { fit: null, rest: block };
+  }
 
-  // Dedicated rule: >=10m never shares a column; 8m shares only if <= 42% col height; <=6m shares if <= 58% col height
-  const canPack = Boolean(ps.packShortQuestions ?? true) && (ps.maxQuestionsPerColumn ?? 2) >= 2;
-  const allowSharing =
-    canPack &&
-    ((marks <= 6 && estimatedHeightPx <= colHeightPx * 0.58) ||
-      (marks === 8 && estimatedHeightPx <= colHeightPx * 0.42));
+  const charsPerLine = computeCharsPerLine(
+    s.fontSizePt,
+    s.fontFamily,
+    s.letterSpacing,
+    availWidthPx,
+    s.bold
+  );
+
+  let linesUsed = 1;
+  let lineLen = 0;
+  let splitIdx = 0;
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.length > charsPerLine) {
+      if (lineLen > 0) {
+        linesUsed++;
+        lineLen = 0;
+      }
+      linesUsed += Math.ceil(w.length / charsPerLine) - 1;
+      lineLen = w.length % charsPerLine;
+    } else if (lineLen === 0) {
+      lineLen = w.length;
+    } else if (lineLen + 1 + w.length <= charsPerLine) {
+      lineLen += 1 + w.length;
+    } else {
+      linesUsed++;
+      lineLen = w.length;
+    }
+
+    if (linesUsed > maxLines) {
+      splitIdx = i;
+      break;
+    }
+    splitIdx = i + 1;
+  }
+
+  if (splitIdx <= 2 || splitIdx >= words.length - 1) {
+    if (splitIdx <= 2) return { fit: null, rest: block };
+    return { fit: block, rest: null };
+  }
+
+  const headText = words.slice(0, splitIdx).join(' ');
+  const tailText = words.slice(splitIdx).join(' ');
+  const headLines = estimateWrappedLines(
+    headText,
+    s.fontSizePt,
+    s.fontFamily,
+    s.letterSpacing,
+    availWidthPx,
+    s.bold
+  );
+  const tailLines = estimateWrappedLines(
+    tailText,
+    s.fontSizePt,
+    s.fontFamily,
+    s.letterSpacing,
+    availWidthPx,
+    s.bold
+  );
 
   return {
-    entry,
-    originalIndex,
-    priorityTier,
-    allowSharing,
-    blocks,
-    estimatedHeightPx,
+    fit: {
+      ...block,
+      id: `${block.id}-p1`,
+      text: headText,
+      estimatedHeightPx: Math.ceil(headLines * lineBox + chromePx),
+    },
+    rest: {
+      ...block,
+      id: `${block.id}-p2`,
+      text: tailText,
+      estimatedHeightPx: Math.ceil(tailLines * lineBox + chromePx),
+    },
   };
 }
 
@@ -502,35 +616,45 @@ export function computeColumnSpaceBudget(project: Project, entryId?: string): {
   const footerH = ps.showPageNumbers ? 7.8 : 0;
   const contentWidthMm = Math.max(60, ps.widthMm - ps.marginLeftMm - ps.marginRightMm);
   const contentHeightMm = Math.max(80, ps.heightMm - ps.marginTopMm - ps.marginBottomMm - headerH - footerH);
-  const columnsCount = Math.min(4, Math.max(1, ps.columns)) as 1 | 2 | 3 | 4;
+  const columnsCount = Math.min(6, Math.max(1, ps.columns));
   const columnWidthMm = (contentWidthMm - (columnsCount - 1) * ps.columnGapMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.96;
+  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.99 : 0.982);
 
   const entry = entryId ? (project.entries ?? []).find((e) => e.id === entryId) : undefined;
   const style = mergeEffectiveStyle(
     project.textStyle,
     entry?.styleOverrides,
     ps.printMonochrome,
-    ps.minFontSizePt ?? 7,
-    ps.answerSpacingPx
+    ps.minFontSizePt ?? 3,
+    ps.answerSpacingPx,
+    Boolean(ps.removeLineSpace)
   );
 
-  // Measure header height if entry is provided, otherwise reserve ~78px typical header
-  let headerPx = 78;
+  let headerPx = 56;
   if (entry) {
-    const hdrOnly = entryToBlocks({ ...entry, answerFormatted: '', answerRaw: '', diagrams: [] }, ps, project.textStyle, columnWidthPx);
-    headerPx = hdrOnly[0]?.estimatedHeightPx ?? 78;
+    const hdrOnly = entryToBlocks(
+      { ...entry, answerFormatted: '', answerRaw: '', diagrams: [] },
+      ps,
+      project.textStyle,
+      columnWidthPx
+    );
+    headerPx = hdrOnly[0]?.estimatedHeightPx ?? 56;
   }
 
-  const availableAnswerHeightPx = Math.max(60, columnHeightPx - headerPx - (ps.questionSpacingPx ?? 6) - 10);
-  const lineBoxPx = style.fontSizePt * PT_TO_PX * style.lineHeight + style.paddingPx * 0.5;
-  const maxLines = Math.max(4, Math.floor(availableAnswerHeightPx / Math.max(8, lineBoxPx)));
-  const availWidthPx = Math.max(36, columnWidthPx - style.paddingPx * 2 - style.marginPx * 2);
-  const avgCharPx = style.fontSizePt * PT_TO_PX * getCharWidthFactor(style.fontFamily, false);
-  const charsPerLine = Math.max(12, Math.floor((availWidthPx * 0.92) / Math.max(3, avgCharPx)));
-  const charBudget = Math.floor(maxLines * charsPerLine * 0.86);
-  const wordBudget = Math.max(25, Math.floor(charBudget / 6.2));
+  const availableAnswerHeightPx = Math.max(60, columnHeightPx - headerPx - (ps.questionSpacingPx ?? 4) - 6);
+  const lineBoxPx = style.fontSizePt * PT_TO_PX * style.lineHeight;
+  const maxLines = Math.max(4, Math.floor(availableAnswerHeightPx / Math.max(6, lineBoxPx)));
+  const availWidthPx = Math.max(30, columnWidthPx - style.paddingPx * 2 - style.marginPx * 2);
+  const charsPerLine = computeCharsPerLine(
+    style.fontSizePt,
+    style.fontFamily,
+    style.letterSpacing,
+    availWidthPx,
+    false
+  );
+  const charBudget = Math.floor(maxLines * charsPerLine * 0.88);
+  const wordBudget = Math.max(25, Math.floor(charBudget / 6.0));
 
   return {
     columnWidthPx,
@@ -543,79 +667,26 @@ export function computeColumnSpaceBudget(project: Project, entryId?: string): {
   };
 }
 
-function splitOversizedTextBlock(block: LayoutBlock, maxColHeightPx: number, colWidthPx: number): LayoutBlock[] {
-  if (block.estimatedHeightPx <= maxColHeightPx || block.kind === 'diagram' || block.kind === 'question-header') {
-    return [block];
-  }
-  const words = block.text.split(/\s+/);
-  if (words.length < 8) return [block];
-
-  const availWidthPx = Math.max(36, colWidthPx - block.style.paddingPx * 2 - block.style.marginPx * 2);
-  const linePx = block.style.fontSizePt * PT_TO_PX * block.style.lineHeight;
-  const maxLines = Math.max(2, Math.floor((maxColHeightPx - block.style.paragraphSpacing - 8) / linePx));
-  const avgCharPx = block.style.fontSizePt * PT_TO_PX * getCharWidthFactor(block.style.fontFamily);
-  const charsPerChunk = Math.max(40, Math.floor(((availWidthPx * 0.9) / Math.max(3, avgCharPx)) * maxLines));
-
-  const chunks: LayoutBlock[] = [];
-  let buf: string[] = [];
-  let len = 0;
-  let part = 0;
-  for (const w of words) {
-    if (len + w.length + 1 > charsPerChunk && buf.length > 0) {
-      const txt = buf.join(' ');
-      const estLines = estimateWrappedLines(
-        txt,
-        block.style.fontSizePt,
-        block.style.fontFamily,
-        block.style.letterSpacing,
-        availWidthPx,
-        block.style.bold
-      );
-      chunks.push({
-        ...block,
-        id: `${block.id}-part-${part++}`,
-        text: txt,
-        estimatedHeightPx: Math.ceil(estLines * linePx + block.style.paragraphSpacing + 4),
-      });
-      buf = [w];
-      len = w.length;
-    } else {
-      buf.push(w);
-      len += w.length + 1;
-    }
-  }
-  if (buf.length > 0) {
-    const txt = buf.join(' ');
-    const estLines = estimateWrappedLines(
-      txt,
-      block.style.fontSizePt,
-      block.style.fontFamily,
-      block.style.letterSpacing,
-      availWidthPx,
-      block.style.bold
-    );
-    chunks.push({
-      ...block,
-      id: `${block.id}-part-${part}`,
-      text: txt,
-      estimatedHeightPx: Math.ceil(estLines * linePx + block.style.paragraphSpacing + 4),
-    });
-  }
-  return chunks;
-}
-
 /**
- * Atomic 4-Column Question Distribution + Strict Single-Page / Multi-Page / Flow A4 Layout Engine.
+ * Intelligent 1–6 Column Sequential Block-Level + Controlled-Continuation A4 Paginator.
+ *
+ * Behavior:
+ * 1. Fills Column 1 -> Column 2 -> Column 3 -> Column 4 (-> Page 2+) cleanly in sequence.
+ * 2. Keeps each Q&A intact inside the same column whenever it fits (`unitHeight <= colRemaining`).
+ * 3. If a Q&A doesn't fit in the remaining column height AND fits within a fresh full column (`<= columnHeightPx`),
+ *    moves the ENTIRE Q&A block cleanly to the next column (or next A4 page).
+ * 4. If a Q&A legitimately exceeds 1 full column height (long exam answer), allows controlled
+ *    continuation across subsequent columns/pages with a clean `Q N (contd.)` continuation header.
  */
 export function paginateProject(project: Project): LayoutResult {
   const ps = project.pageSettings;
   const entries = project.entries ?? [];
-  const layoutMode: LayoutMode = ps.layoutMode || 'strict-single-page';
+  const layoutMode: LayoutMode = ps.layoutMode || 'multi-page';
 
-  const headerHeightMm = ps.showHeaderTitle ? 6.5 : 0;
-  const footerHeightMm = ps.showPageNumbers ? 6.0 : 0;
-  const headerGapMm = ps.showHeaderTitle ? 1.8 : 0;
-  const footerGapMm = ps.showPageNumbers ? 1.8 : 0;
+  const headerHeightMm = ps.showHeaderTitle ? 6.0 : 0;
+  const footerHeightMm = ps.showPageNumbers ? 5.5 : 0;
+  const headerGapMm = ps.showHeaderTitle ? 1.5 : 0;
+  const footerGapMm = ps.showPageNumbers ? 1.5 : 0;
 
   const contentWidthMm = Math.max(60, ps.widthMm - ps.marginLeftMm - ps.marginRightMm);
   const contentHeightMm = Math.max(
@@ -623,11 +694,11 @@ export function paginateProject(project: Project): LayoutResult {
     ps.heightMm - ps.marginTopMm - ps.marginBottomMm - headerHeightMm - footerHeightMm - headerGapMm - footerGapMm
   );
 
-  const columnsCount = Math.min(4, Math.max(1, ps.columns)) as 1 | 2 | 3 | 4;
+  const columnsCount = Math.min(6, Math.max(1, Number(ps.columns) || 4));
   const gapTotalMm = (columnsCount - 1) * ps.columnGapMm;
   const columnWidthMm = (contentWidthMm - gapTotalMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * 0.96;
+  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.99 : 0.982);
 
   const createPage = (pageNumber: number): PackedPage => ({
     pageNumber,
@@ -657,130 +728,262 @@ export function paginateProject(project: Project): LayoutResult {
     };
   }
 
-  // Legacy continuous flow mode (splits long answers cleanly with Q N (contd.) across pages/columns)
-  if (layoutMode === 'flow') {
-    return paginateContinuousFlow(
-      project,
-      columnsCount,
-      columnWidthPx,
-      columnWidthMm,
-      columnHeightPx,
-      contentHeightMm,
-      headerHeightMm,
-      footerHeightMm,
-      createPage
-    );
-  }
+  const maxPerColRaw = Number(ps.maxQuestionsPerColumn ?? 0);
+  const maxPerCol = maxPerColRaw > 0 ? Math.min(4, maxPerColRaw) : 999;
+  const questionGapPx = ps.removeLineSpace ? 1 : Math.max(2, Number(ps.questionSpacingPx ?? 4));
+  const strictSinglePage = layoutMode === 'strict-single-page' && !ps.showHiddenQuestions;
 
-  // Build atomic units and sort by priority tier while preserving user sequence inside each tier
-  const units = entries.map((e, idx) =>
-    buildQuestionUnit(e, idx, ps, project.textStyle, columnWidthPx, columnHeightPx)
-  );
-  const prioritized = [...units].sort((a, b) => {
-    if (a.priorityTier !== b.priorityTier) return a.priorityTier - b.priorityTier;
-    return a.originalIndex - b.originalIndex;
-  });
-
-  const maxPerCol = Math.min(2, Math.max(1, ps.maxQuestionsPerColumn ?? 2));
-  const pages: PackedPage[] = [];
+  const pages: PackedPage[] = [createPage(1)];
+  let pageIdx = 0;
+  let colIdx = 0;
+  const displayedEntrySet = new Set<string>();
+  const hiddenEntries: HiddenEntrySummary[] = [];
   const overflowWarnings: OverflowWarning[] = [];
-  const displayedEntryIds: string[] = [];
-  const queue = [...prioritized];
 
-  const packOnePage = (pageNumber: number) => {
-    const page = createPage(pageNumber);
-    const colShareEligible: boolean[] = Array(columnsCount).fill(false);
+  const getCurrentCol = () => pages[pageIdx].columns[colIdx];
 
-    // Pass 1: Anchor up to `columnsCount` priority questions (Q1->Col1, Q2->Col2, Q3->Col3, Q4->Col4)
-    for (let c = 0; c < columnsCount && queue.length > 0; c++) {
-      const unit = queue.shift()!;
-      const col = page.columns[c];
-      const exceeds = unit.estimatedHeightPx > columnHeightPx;
-      if (exceeds) {
-        overflowWarnings.push({
-          entryId: unit.entry.id,
-          questionNumber: unit.entry.questionNumber,
-          estimatedHeightPx: unit.estimatedHeightPx,
-          columnHeightPx: Math.round(columnHeightPx),
-        });
-      }
-      col.questionGroups.push({
-        entryId: unit.entry.id,
-        questionNumber: unit.entry.questionNumber,
-        marks: unit.entry.marks,
-        estimatedHeightPx: unit.estimatedHeightPx,
-        exceedsColumnHeight: exceeds,
-        blocks: unit.blocks,
-      });
-      col.blocks.push(...unit.blocks);
-      col.usedHeightPx += unit.estimatedHeightPx;
-      colShareEligible[c] = unit.allowSharing;
-      displayedEntryIds.push(unit.entry.id);
+  const advanceColumn = (): boolean => {
+    if (colIdx + 1 < columnsCount) {
+      colIdx++;
+      return true;
     }
-
-    // Pass 2: Pack at most ONE additional short question per eligible column if space permits
-    if (ps.packShortQuestions && maxPerCol >= 2 && queue.length > 0) {
-      for (let c = 0; c < columnsCount && queue.length > 0; c++) {
-        if (!colShareEligible[c]) continue;
-        const col = page.columns[c];
-        if (col.questionGroups.length >= maxPerCol) continue;
-        const remainingH = columnHeightPx - col.usedHeightPx;
-        const candidateIdx = queue.findIndex(
-          (u) => u.allowSharing && u.estimatedHeightPx <= remainingH
-        );
-        if (candidateIdx >= 0) {
-          const [cand] = queue.splice(candidateIdx, 1);
-          col.questionGroups.push({
-            entryId: cand.entry.id,
-            questionNumber: cand.entry.questionNumber,
-            marks: cand.entry.marks,
-            estimatedHeightPx: cand.estimatedHeightPx,
-            exceedsColumnHeight: false,
-            blocks: cand.blocks,
-          });
-          col.blocks.push(...cand.blocks);
-          col.usedHeightPx += cand.estimatedHeightPx;
-          displayedEntryIds.push(cand.entry.id);
-        }
-      }
+    if (strictSinglePage) {
+      return false;
     }
-
-    return page;
+    pages.push(createPage(pages.length + 1));
+    pageIdx++;
+    colIdx = 0;
+    return true;
   };
 
-  if (layoutMode === 'strict-single-page' && !ps.showHiddenQuestions) {
-    pages.push(packOnePage(1));
-  } else {
-    while (queue.length > 0) {
-      pages.push(packOnePage(pages.length + 1));
+  const addGroupToCurrentCol = (
+    entry: QAEntry,
+    blocks: LayoutBlock[],
+    heightPx: number,
+    isContinuation: boolean,
+    exceedsColumnHeight = false
+  ) => {
+    const col = getCurrentCol();
+    const gap = col.questionGroups.length > 0 ? questionGapPx : 0;
+    col.questionGroups.push({
+      entryId: entry.id,
+      questionNumber: entry.questionNumber,
+      marks: entry.marks,
+      estimatedHeightPx: heightPx,
+      exceedsColumnHeight,
+      isContinuation,
+      blocks,
+    });
+    col.blocks.push(...blocks);
+    col.usedHeightPx += gap + heightPx;
+    displayedEntrySet.add(entry.id);
+  };
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const blocks = entryToBlocks(entry, ps, project.textStyle, columnWidthPx);
+    const totalHeightPx = blocks.reduce((acc, b) => acc + b.estimatedHeightPx, 0);
+
+    // Respect optional explicit maxQuestionsPerColumn if user selected 1/2/3/4
+    if (getCurrentCol().questionGroups.length >= maxPerCol) {
+      if (!advanceColumn()) {
+        for (let k = i; k < entries.length; k++) {
+          hiddenEntries.push({
+            id: entries[k].id,
+            questionNumber: entries[k].questionNumber,
+            title: entries[k].title || entries[k].questionText.slice(0, 50),
+            marks: entries[k].marks,
+            reason: 'Exceeds single-page column limit',
+          });
+        }
+        break;
+      }
+    }
+
+    const col = getCurrentCol();
+    const gapNeeded = col.questionGroups.length > 0 ? questionGapPx : 0;
+    const remaining = columnHeightPx - col.usedHeightPx - gapNeeded;
+
+    // 1. Atomic fit inside current column (or pure atomic keep-together when moving to fresh column)
+    if (totalHeightPx <= remaining) {
+      addGroupToCurrentCol(entry, blocks, totalHeightPx, false, false);
+      continue;
+    }
+
+    if (totalHeightPx <= columnHeightPx && layoutMode !== 'flow') {
+      // Whole Q&A fits in one column -> move intact to next column / page
+      if (!advanceColumn()) {
+        for (let k = i; k < entries.length; k++) {
+          hiddenEntries.push({
+            id: entries[k].id,
+            questionNumber: entries[k].questionNumber,
+            title: entries[k].title || entries[k].questionText.slice(0, 50),
+            marks: entries[k].marks,
+            reason: 'Exceeds single-page A4 capacity',
+          });
+        }
+        break;
+      }
+      addGroupToCurrentCol(entry, blocks, totalHeightPx, false, false);
+      continue;
+    }
+
+    // 2. Oversized Q&A (taller than 1 column) OR Continuous Flow mode:
+    // Move to next column first if current column has < 28% height remaining or can't fit header + first line
+    const hdrPlusFirst = (blocks[0]?.estimatedHeightPx ?? 40) + Math.min(blocks[1]?.estimatedHeightPx ?? 24, 36);
+    if (col.blocks.length > 0 && (remaining < columnHeightPx * 0.25 || remaining < hdrPlusFirst)) {
+      if (!advanceColumn()) {
+        for (let k = i; k < entries.length; k++) {
+          hiddenEntries.push({
+            id: entries[k].id,
+            questionNumber: entries[k].questionNumber,
+            title: entries[k].title || entries[k].questionText.slice(0, 50),
+            marks: entries[k].marks,
+            reason: 'Exceeds single-page A4 capacity',
+          });
+        }
+        break;
+      }
+    }
+
+    // Stream blocks across columns/pages with controlled continuation & orphan protection
+    const blockQueue = [...blocks];
+    let currentSliceBlocks: LayoutBlock[] = [];
+    let currentSliceHeight = 0;
+    let isContinuationSlice = false;
+    let stoppedSinglePage = false;
+
+    const flushSlice = () => {
+      if (currentSliceBlocks.length === 0) return;
+      addGroupToCurrentCol(entry, currentSliceBlocks, currentSliceHeight, isContinuationSlice, false);
+      currentSliceBlocks = [];
+      currentSliceHeight = 0;
+    };
+
+    const moveToNextColWithContinuation = (): boolean => {
+      flushSlice();
+      if (!advanceColumn()) {
+        stoppedSinglePage = true;
+        return false;
+      }
+      isContinuationSlice = true;
+      const firstStyle = blocks[0]?.style ?? mergeEffectiveStyle(project.textStyle, entry.styleOverrides, ps.printMonochrome, 3, ps.answerSpacingPx, Boolean(ps.removeLineSpace));
+      const qLabel = entry.questionNumber || `Q${i + 1}`;
+      const contHeader: LayoutBlock = {
+        id: `${entry.id}-cont-${pages.length}-${colIdx}-${Math.random().toString(36).slice(2, 6)}`,
+        entryId: entry.id,
+        questionNumber: entry.questionNumber,
+        kind: 'continuation-header',
+        text: `${qLabel} (contd.)`,
+        style: firstStyle,
+        estimatedHeightPx: Math.ceil(firstStyle.fontSizePt * PT_TO_PX * 1.25 + 3),
+      };
+      currentSliceBlocks.push(contHeader);
+      currentSliceHeight += contHeader.estimatedHeightPx;
+      return true;
+    };
+
+    while (blockQueue.length > 0) {
+      const b = blockQueue.shift()!;
+      const activeCol = getCurrentCol();
+      const baseUsed = activeCol.usedHeightPx + (activeCol.questionGroups.length > 0 && currentSliceBlocks.length === 0 ? questionGapPx : 0);
+      const colRemaining = columnHeightPx - baseUsed - currentSliceHeight;
+
+      // Prevent orphaned headings at bottom of column
+      const nextB = blockQueue[0];
+      let neededWithOrphanGuard = b.estimatedHeightPx;
+      if (
+        (b.kind === 'question-header' || b.kind === 'section-heading') &&
+        nextB &&
+        nextB.entryId === b.entryId
+      ) {
+        neededWithOrphanGuard += Math.min(nextB.estimatedHeightPx, 28);
+      }
+
+      if (neededWithOrphanGuard <= colRemaining) {
+        currentSliceBlocks.push(b);
+        currentSliceHeight += b.estimatedHeightPx;
+        continue;
+      }
+
+      // Try clean word-level split if block won't fit completely in remaining space
+      const { fit, rest } = splitBlockForHeight(b, colRemaining, columnWidthPx);
+      if (fit) {
+        currentSliceBlocks.push(fit);
+        currentSliceHeight += fit.estimatedHeightPx;
+        if (rest) {
+          blockQueue.unshift(rest);
+          if (!moveToNextColWithContinuation()) break;
+        }
+        continue;
+      }
+
+      // Doesn't fit here and couldn't split: advance column unless we are already at the top of a fresh empty column
+      if (activeCol.blocks.length === 0 && currentSliceBlocks.length === 0) {
+        // Guaranteed safety guard if single non-splittable diagram > columnHeightPx
+        const { fit: maxFit, rest: maxRest } = splitBlockForHeight(b, columnHeightPx * 0.92, columnWidthPx);
+        if (maxFit && maxRest) {
+          currentSliceBlocks.push(maxFit);
+          currentSliceHeight += maxFit.estimatedHeightPx;
+          blockQueue.unshift(maxRest);
+          if (!moveToNextColWithContinuation()) break;
+        } else {
+          currentSliceBlocks.push(b);
+          currentSliceHeight += b.estimatedHeightPx;
+          if (b.estimatedHeightPx > columnHeightPx) {
+            overflowWarnings.push({
+              entryId: entry.id,
+              questionNumber: entry.questionNumber,
+              estimatedHeightPx: b.estimatedHeightPx,
+              columnHeightPx: Math.round(columnHeightPx),
+            });
+          }
+        }
+      } else {
+        blockQueue.unshift(b);
+        if (!moveToNextColWithContinuation()) break;
+      }
+    }
+
+    flushSlice();
+
+    if (stoppedSinglePage) {
+      overflowWarnings.push({
+        entryId: entry.id,
+        questionNumber: entry.questionNumber,
+        estimatedHeightPx: totalHeightPx,
+        columnHeightPx: Math.round(columnHeightPx),
+      });
+      for (let k = i + 1; k < entries.length; k++) {
+        hiddenEntries.push({
+          id: entries[k].id,
+          questionNumber: entries[k].questionNumber,
+          title: entries[k].title || entries[k].questionText.slice(0, 50),
+          marks: entries[k].marks,
+          reason: 'Remaining answer exceeds single-page A4 capacity',
+        });
+      }
+      break;
     }
   }
 
-  const hiddenEntries: HiddenEntrySummary[] = queue.map((u) => ({
-    id: u.entry.id,
-    questionNumber: u.entry.questionNumber,
-    title: u.entry.title || u.entry.questionText.slice(0, 50),
-    marks: u.entry.marks,
-    reason:
-      u.priorityTier <= 1
-        ? `Exceeds 4-column single-page capacity (${u.entry.marks}-mark dedicated column rule)`
-        : 'Exceeds 4-column single-page capacity',
-  }));
+  const nonEmptyPages = pages.filter((p) => p.columns.some((c) => c.blocks.length > 0));
+  const finalPages = nonEmptyPages.length > 0 ? nonEmptyPages : [createPage(1)];
+  finalPages.forEach((p, idx) => {
+    p.pageNumber = idx + 1;
+  });
 
+  const displayedEntryIds = Array.from(displayedEntrySet);
   const displayedCount = displayedEntryIds.length;
   const hiddenCount = hiddenEntries.length;
   const capacitySummary =
     hiddenCount > 0
-      ? `${displayedCount} questions displayed — ${hiddenCount} additional question${
-          hiddenCount === 1 ? '' : 's'
-        } hidden due to page capacity.`
-      : `${displayedCount} question${displayedCount === 1 ? '' : 's'} displayed across ${pages.length} A4 page${
-          pages.length === 1 ? '' : 's'
-        }.`;
+      ? `${displayedCount} question(s) displayed — ${hiddenCount} additional question${hiddenCount === 1 ? '' : 's'} hidden due to 1-page limit.`
+      : `${displayedCount} question${displayedCount === 1 ? '' : 's'} displayed cleanly across ${finalPages.length} A4 page${finalPages.length === 1 ? '' : 's'}.`;
 
   return {
-    pages,
-    totalPages: pages.length,
+    pages: finalPages,
+    totalPages: finalPages.length,
     layoutMode,
     columnWidthPx,
     columnWidthMm,
@@ -792,101 +995,5 @@ export function paginateProject(project: Project): LayoutResult {
     hiddenEntries,
     overflowWarnings,
     capacitySummary,
-  };
-}
-
-function paginateContinuousFlow(
-  project: Project,
-  columnsCount: 1 | 2 | 3 | 4,
-  columnWidthPx: number,
-  columnWidthMm: number,
-  columnHeightPx: number,
-  contentHeightMm: number,
-  headerHeightMm: number,
-  footerHeightMm: number,
-  createPage: (pageNumber: number) => PackedPage
-): LayoutResult {
-  const ps = project.pageSettings;
-  const entries = project.entries ?? [];
-  const allBlocks: LayoutBlock[] = [];
-  for (const entry of entries) {
-    const rawBlocks = entryToBlocks(entry, ps, project.textStyle, columnWidthPx);
-    for (const b of rawBlocks) {
-      allBlocks.push(...splitOversizedTextBlock(b, columnHeightPx * 0.88, columnWidthPx));
-    }
-  }
-
-  const pages: PackedPage[] = [createPage(1)];
-  let currentPage = pages[0];
-  let colIdx = 0;
-
-  const advanceColumn = (continuingEntryId?: string, continuingQNum?: string, continuingStyle?: EffectiveBlockStyle) => {
-    colIdx++;
-    if (colIdx >= columnsCount) {
-      currentPage = createPage(pages.length + 1);
-      pages.push(currentPage);
-      colIdx = 0;
-    }
-    if (continuingEntryId && continuingStyle) {
-      const contHeader: LayoutBlock = {
-        id: `${continuingEntryId}-cont-${pages.length}-${colIdx}`,
-        entryId: continuingEntryId,
-        questionNumber: continuingQNum || '',
-        kind: 'continuation-header',
-        text: `${continuingQNum || 'Answer'} (contd.)`,
-        style: continuingStyle,
-        estimatedHeightPx: Math.ceil(continuingStyle.fontSizePt * PT_TO_PX * 1.4 + 4),
-      };
-      currentPage.columns[colIdx].blocks.push(contHeader);
-      currentPage.columns[colIdx].usedHeightPx += contHeader.estimatedHeightPx;
-    }
-  };
-
-  for (let i = 0; i < allBlocks.length; i++) {
-    const block = allBlocks[i];
-    const nextBlock = allBlocks[i + 1];
-    const col = currentPage.columns[colIdx];
-
-    let requiredHeight = block.estimatedHeightPx;
-    if (
-      (block.kind === 'question-header' || block.kind === 'section-heading') &&
-      nextBlock &&
-      nextBlock.entryId === block.entryId
-    ) {
-      requiredHeight += Math.min(nextBlock.estimatedHeightPx, 64);
-    }
-
-    const remaining = columnHeightPx - col.usedHeightPx;
-    if (col.blocks.length > 0 && requiredHeight > remaining) {
-      const isContinuingSameEntry =
-        block.kind !== 'question-header' && col.blocks.some((b) => b.entryId === block.entryId);
-      advanceColumn(
-        isContinuingSameEntry ? block.entryId : undefined,
-        isContinuingSameEntry ? block.questionNumber : undefined,
-        isContinuingSameEntry ? block.style : undefined
-      );
-    }
-
-    const activeCol = currentPage.columns[colIdx];
-    activeCol.blocks.push(block);
-    activeCol.usedHeightPx += block.estimatedHeightPx;
-  }
-
-  const nonEmptyPages = pages.filter((p) => p.columns.some((c) => c.blocks.length > 0));
-  const finalPages = nonEmptyPages.length > 0 ? nonEmptyPages : [createPage(1)];
-  return {
-    pages: finalPages,
-    totalPages: finalPages.length,
-    layoutMode: 'flow',
-    columnWidthPx,
-    columnWidthMm,
-    columnHeightPx,
-    columnHeightMm: contentHeightMm,
-    headerHeightMm,
-    footerHeightMm,
-    displayedEntryIds: entries.map((e) => e.id),
-    hiddenEntries: [],
-    overflowWarnings: [],
-    capacitySummary: `${entries.length} questions flowing across ${finalPages.length} pages.`,
   };
 }

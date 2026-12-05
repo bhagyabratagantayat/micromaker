@@ -576,6 +576,28 @@ export function EditorClient({
     setTimeout(() => setStatusMsg(null), 2500);
   };
 
+  /** Strips or restores vertical line/paragraph spacing across the active sheet. */
+  const toggleRemoveLineSpace = (enable?: boolean) => {
+    commitProject((p) => {
+      const next = enable ?? !p.pageSettings.removeLineSpace;
+      return {
+        ...p,
+        pageSettings: {
+          ...p.pageSettings,
+          removeLineSpace: next,
+          answerSpacingPx: next ? 0 : DEFAULT_PAGE_SETTINGS.answerSpacingPx,
+        },
+        textStyle: {
+          ...p.textStyle,
+          lineHeight: next ? Math.min(p.textStyle.lineHeight, 0.96) : DEFAULT_TEXT_STYLE.lineHeight,
+          paragraphSpacing: next ? 0 : DEFAULT_TEXT_STYLE.paragraphSpacing,
+          paddingPx: next ? 0 : DEFAULT_TEXT_STYLE.paddingPx,
+          marginPx: next ? 0 : DEFAULT_TEXT_STYLE.marginPx,
+        },
+      };
+    });
+  };
+
   const saveCurrentAsTemplate = async () => {
     if (!newTplName.trim()) return;
     const tpl = await createCustomTemplate({
@@ -1205,7 +1227,7 @@ export function EditorClient({
     if (rightTab === 'typography') {
       const currentSize = selectedEntry?.styleOverrides?.fontSize ?? ts.fontSize;
       const setFontSize = (nextSize: number) => {
-        const clamped = Math.min(24, Math.max(7, nextSize));
+        const clamped = Math.min(24, Math.max(3, nextSize));
         commitProject((p) => ({ ...p, textStyle: { ...p.textStyle, fontSize: clamped } }));
       };
 
@@ -1228,43 +1250,43 @@ export function EditorClient({
             <div className="flex items-center gap-2">
               <button
                 aria-label="Decrease font size"
-                onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, ts.fontSize - 1))}
+                onClick={() => setFontSize(Math.max(3, ts.fontSize - 0.5))}
                 className="p-1.5 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] cursor-pointer"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <input
                 type="range"
-                min={ps.minFontSizePt ?? 7}
+                min={3}
                 max={24}
                 step={0.5}
                 value={ts.fontSize}
-                onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
+                onChange={(e) => setFontSize(Number(e.target.value))}
                 className="flex-1 accent-[#E31E24]"
               />
               <button
                 aria-label="Increase font size"
-                onClick={() => setFontSize(ts.fontSize + 1)}
+                onClick={() => setFontSize(ts.fontSize + 0.5)}
                 className="p-1.5 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
               <input
                 type="number"
-                min={ps.minFontSizePt ?? 7}
+                min={3}
                 max={24}
                 step={0.5}
                 value={ts.fontSize}
-                onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
+                onChange={(e) => setFontSize(Number(e.target.value))}
                 className="w-14 px-1.5 py-1 text-xs text-center border border-[#D4D4D4] rounded-lg bg-white font-bold"
               />
             </div>
 
             <div className="flex flex-wrap gap-1">
-              {[7, 8, 9, 10, 11, 12, 13, 15, 18, 24].map((sz) => (
+              {[3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10, 11, 12, 15, 18].map((sz) => (
                 <button
                   key={sz}
-                  onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, sz))}
+                  onClick={() => setFontSize(sz)}
                   className={`px-2 py-0.5 text-[11px] rounded font-bold cursor-pointer ${
                     ts.fontSize === sz
                       ? 'bg-[#E31E24] text-white'
@@ -1345,7 +1367,20 @@ export function EditorClient({
 
           {/* Spacing Controls */}
           <div className="space-y-2.5 pt-2 border-t border-[#E5E5E5]">
-            <label className="text-[11px] font-bold text-[#525252] uppercase">Spacing &amp; Heading</label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-bold text-[#525252] uppercase">Spacing &amp; Heading</label>
+              <button
+                type="button"
+                onClick={() => toggleRemoveLineSpace()}
+                className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-colors cursor-pointer ${
+                  ps.removeLineSpace
+                    ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                    : 'bg-white text-[#111111] border-[#111111] hover:bg-[#FEF2F2]'
+                }`}
+              >
+                {ps.removeLineSpace ? 'Line Space Removed' : 'Remove Line Space'}
+              </button>
+            </div>
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <span>Heading Size</span>
@@ -1353,7 +1388,7 @@ export function EditorClient({
               </div>
               <input
                 type="range"
-                min={8}
+                min={4}
                 max={28}
                 step={0.5}
                 value={ts.headingSize}
@@ -1374,9 +1409,9 @@ export function EditorClient({
               </div>
               <input
                 type="range"
-                min={1.08}
+                min={0.85}
                 max={2.0}
-                step={0.04}
+                step={0.01}
                 value={ts.lineHeight}
                 onChange={(e) =>
                   commitProject((p) => ({
@@ -1418,7 +1453,7 @@ export function EditorClient({
                 type="range"
                 min={0}
                 max={14}
-                step={1}
+                step={0.5}
                 value={ts.paragraphSpacing}
                 onChange={(e) =>
                   commitProject((p) => ({
@@ -1536,7 +1571,7 @@ export function EditorClient({
               </div>
               <input
                 type="range"
-                min={7}
+                min={3}
                 max={24}
                 step={0.5}
                 value={ov.fontSize ?? ts.fontSize}
@@ -1632,13 +1667,49 @@ export function EditorClient({
     if (rightTab === 'layout') {
       return (
         <div className="p-3 space-y-4 overflow-y-auto h-full">
+          {/* Quick Preset */}
+          <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-[#111111] uppercase tracking-wide">
+                Handmade Print Presets
+              </span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#111111] text-white">
+                4-Col
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                commitProject((p) => ({
+                  ...p,
+                  templateId: 'classic-handmade-micro',
+                  pageSettings: { ...DEFAULT_PAGE_SETTINGS },
+                  textStyle: { ...DEFAULT_TEXT_STYLE },
+                }))
+              }
+              className="w-full py-2 px-3 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-extrabold tracking-wide transition-colors cursor-pointer"
+            >
+              CLASSIC HANDMADE MICRO (7pt)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const tpl = templates.find((t) => t.id === 'ultra-micro-dense');
+                if (tpl) applyTemplate(tpl);
+              }}
+              className="w-full py-2 px-3 rounded-lg bg-[#111111] hover:bg-[#262626] text-white text-xs font-extrabold tracking-wide transition-colors cursor-pointer"
+            >
+              ULTRA MICRO · NO LINE SPACE (5.5pt)
+            </button>
+          </div>
+
           {/* Distribution Mode */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-[#525252] uppercase block">
               Page Distribution Mode
             </label>
             <select
-              value={ps.layoutMode || 'strict-single-page'}
+              value={ps.layoutMode || 'multi-page'}
               onChange={(e) =>
                 commitProject((p) => ({
                   ...p,
@@ -1650,9 +1721,9 @@ export function EditorClient({
               }
               className="w-full px-2.5 py-2 text-xs font-bold border border-[#D4D4D4] rounded-lg bg-white text-[#111111]"
             >
-              <option value="strict-single-page">Strict Single-Page 4-Col (Default)</option>
-              <option value="multi-page">Multi-Page Atomic (No Question Split)</option>
+              <option value="multi-page">Multi-Page Atomic (4-Col Default)</option>
               <option value="flow">Continuous Flow (Split Long Q&amp;As)</option>
+              <option value="strict-single-page">Strict Single-Page A4 Overflow</option>
             </select>
           </div>
 
@@ -1660,8 +1731,8 @@ export function EditorClient({
             <label className="text-[11px] font-bold text-[#525252] uppercase block mb-2">
               A4 Columns ({ps.columns})
             </label>
-            <div className="grid grid-cols-4 gap-1.5">
-              {([1, 2, 3, 4] as const).map((cols) => (
+            <div className="grid grid-cols-3 gap-1.5">
+              {([1, 2, 3, 4, 5, 6] as const).map((cols) => (
                 <button
                   key={cols}
                   onClick={() =>
@@ -1703,15 +1774,34 @@ export function EditorClient({
             />
 
             <div className="flex justify-between text-xs">
-              <span>Min Readable Font Size</span>
-              <span className="font-bold">{ps.minFontSizePt ?? 7} pt</span>
+              <span>Divider Line Thickness</span>
+              <span className="font-bold">{(ps.dividerThicknessPx ?? 0.4).toFixed(1)} px</span>
             </div>
             <input
               type="range"
-              min={7}
+              min={0.3}
+              max={2.0}
+              step={0.1}
+              value={ps.dividerThicknessPx ?? 0.4}
+              onChange={(e) =>
+                commitProject((p) => ({
+                  ...p,
+                  pageSettings: { ...p.pageSettings, dividerThicknessPx: Number(e.target.value) },
+                }))
+              }
+              className="w-full accent-[#E31E24]"
+            />
+
+            <div className="flex justify-between text-xs">
+              <span>Min Readable Font Size</span>
+              <span className="font-bold">{ps.minFontSizePt ?? 3} pt</span>
+            </div>
+            <input
+              type="range"
+              min={3}
               max={13}
               step={0.5}
-              value={ps.minFontSizePt ?? 7}
+              value={ps.minFontSizePt ?? 3}
               onChange={(e) =>
                 commitProject((p) => ({
                   ...p,
@@ -1772,7 +1862,7 @@ export function EditorClient({
                   <span>{label}</span>
                   <input
                     type="number"
-                    min={4}
+                    min={2}
                     max={30}
                     value={ps[key]}
                     onChange={(e) =>
@@ -1790,20 +1880,32 @@ export function EditorClient({
 
           <div className="space-y-2 pt-2 border-t border-[#E5E5E5] text-xs">
             <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-[#E5E5E5]">
-              <span className="font-semibold text-[#111111]">Max Short Qs / Column</span>
+              <span className="font-semibold text-[#111111]">Max Qs / Column</span>
               <select
-                value={ps.maxQuestionsPerColumn ?? 2}
+                value={ps.maxQuestionsPerColumn ?? 0}
                 onChange={(e) =>
                   commitProject((p) => ({
                     ...p,
-                    pageSettings: { ...p.pageSettings, maxQuestionsPerColumn: Number(e.target.value) as 1 | 2 },
+                    pageSettings: { ...p.pageSettings, maxQuestionsPerColumn: Number(e.target.value) as 0 | 1 | 2 | 3 | 4 },
                   }))
                 }
                 className="border border-[#D4D4D4] rounded px-2 py-0.5 font-bold"
               >
+                <option value={0}>Auto (Fill Column)</option>
                 <option value={1}>1 Q / Col</option>
                 <option value={2}>Max 2 / Col</option>
+                <option value={3}>Max 3 / Col</option>
+                <option value={4}>Max 4 / Col</option>
               </select>
+            </label>
+            <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-[#FECACA]">
+              <span className="font-bold text-[#111111]">Remove Line Space</span>
+              <input
+                type="checkbox"
+                checked={Boolean(ps.removeLineSpace)}
+                onChange={(e) => toggleRemoveLineSpace(e.target.checked)}
+                className="accent-[#E31E24]"
+              />
             </label>
             {(
               [
@@ -1838,6 +1940,7 @@ export function EditorClient({
             onClick={() =>
               commitProject((p) => ({
                 ...p,
+                templateId: 'classic-handmade-micro',
                 pageSettings: { ...DEFAULT_PAGE_SETTINGS },
                 textStyle: { ...DEFAULT_TEXT_STYLE },
               }))
@@ -2163,6 +2266,18 @@ export function EditorClient({
             <div className="flex items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
+                title="Remove Line Space (Ultra-Dense Micro Mode)"
+                onClick={() => toggleRemoveLineSpace()}
+                className={`px-2 min-h-[32px] rounded-lg border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                  project.pageSettings.removeLineSpace
+                    ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                    : 'bg-white border-[#111111] text-[#111111] hover:bg-[#FEF2F2]'
+                }`}
+              >
+                {project.pageSettings.removeLineSpace ? 'Line Space: OFF' : 'Remove Line Space'}
+              </button>
+              <button
+                type="button"
                 title="Toggle Alignment Grid"
                 aria-label="Toggle alignment grid"
                 onClick={() =>
@@ -2244,7 +2359,7 @@ export function EditorClient({
               <span className="font-bold text-[#E31E24]">
                 {layout.hiddenEntries.length > 0
                   ? layout.capacitySummary
-                  : `${layout.overflowWarnings.length} question(s) exceed column height — consider Space-Aware AI shortening or Multi-Page mode.`}
+                  : `${layout.overflowWarnings.length} question(s) overflowed available layout space — reduce font size or switch to Continuous Flow mode.`}
               </span>
               <div className="flex items-center gap-1.5">
                 {layout.hiddenEntries.length > 0 && (
@@ -2260,17 +2375,19 @@ export function EditorClient({
                     Display Hidden ({layout.hiddenEntries.length})
                   </button>
                 )}
-                <button
-                  onClick={() =>
-                    commitProject((p) => ({
-                      ...p,
-                      pageSettings: { ...p.pageSettings, layoutMode: 'multi-page' },
-                    }))
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-[11px] font-bold cursor-pointer"
-                >
-                  Use Multi-Page Mode
-                </button>
+                {project.pageSettings.layoutMode === 'strict-single-page' && (
+                  <button
+                    onClick={() =>
+                      commitProject((p) => ({
+                        ...p,
+                        pageSettings: { ...p.pageSettings, layoutMode: 'multi-page' },
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-[11px] font-bold cursor-pointer"
+                  >
+                    Use Multi-Page Mode
+                  </button>
+                )}
               </div>
             </div>
           )}
