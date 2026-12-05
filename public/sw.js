@@ -1,12 +1,18 @@
-const CACHE_NAME = 'apna-micro-static-v1';
+const CACHE_NAME = 'apna-micro-static-v2';
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
+  '/brand/apnamicro-logo-horizontal.png',
+  '/brand/apnamicro-logo-transparent.png',
+  '/brand/apnamicro-symbol.png',
+  '/favicon.ico',
+  '/favicon-16x16.png',
+  '/favicon-32x32.png',
+  '/favicon-48x48.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable-512.png',
   '/apple-touch-icon.png',
   '/og-image.png',
-  '/icon.svg',
 ];
 
 self.addEventListener('install', (event) => {
@@ -47,11 +53,15 @@ self.addEventListener('fetch', (event) => {
 
   const isStaticAsset =
     url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/brand/') ||
     url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith('/fonts/') ||
+    url.pathname === '/pdf.worker.min.mjs' ||
     url.pathname === '/manifest.webmanifest' ||
     url.pathname === '/apple-touch-icon.png' ||
     url.pathname === '/og-image.png' ||
-    url.pathname === '/icon.svg';
+    url.pathname === '/favicon.ico' ||
+    url.pathname.startsWith('/favicon-');
 
   if (isStaticAsset) {
     event.respondWith(

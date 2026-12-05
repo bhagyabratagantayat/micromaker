@@ -44,9 +44,35 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { A4PagePreview } from '@/components/A4PagePreview';
-import { DEFAULT_PAGE_SETTINGS, DEFAULT_TEXT_STYLE } from '@/lib/defaults';
+import { BrandMark } from '@/components/BrandMark';
+import {
+  combineAnswersClient,
+  convertAnswerClient,
+  generateClientAiAnswer,
+} from '@/lib/client/aiEngine';
+import { generateClientVectorPdf } from '@/lib/client/pdfGenerator';
+import { importPdfInBrowser } from '@/lib/client/pdfImporter';
+import {
+  ClientPngExportResult,
+  generateClientPngsAndZip,
+} from '@/lib/client/pngGenerator';
+import {
+  fileToCompressedDataUrl,
+  validateClientUploadedFile,
+} from '@/lib/client/security';
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_PAGE_SETTINGS,
+  DEFAULT_TEXT_STYLE,
+} from '@/lib/defaults';
+import {
+  createCustomTemplate,
+  saveWorkspaceProject,
+} from '@/lib/firebase/firestoreRepo';
+import { parsedItemsToEntries } from '@/lib/import/parser';
 import { paginateProject } from '@/lib/layout/paginator';
 import {
+  AppSettings,
   DiagramAttachment,
   FontFamilyId,
   Project,
@@ -59,6 +85,9 @@ interface EditorClientProps {
   initialProject: Project;
   initialTemplates: TemplateConfig[];
   initialVersions: ProjectVersion[];
+  currentUserUid?: string | null;
+  initialAppSettings?: AppSettings;
+  initialSyncWarning?: string | null;
 }
 
 type LeftTab = 'qa' | 'pages' | 'templates' | 'versions';
@@ -79,10 +108,22 @@ const SAMPLE_SVG_BLOCK_DIAGRAM = `<svg viewBox="0 0 260 90" xmlns="http://www.w3
   <text x="225" y="49" font-size="10" text-anchor="middle" fill="#0f172a" font-family="sans-serif">Output</text>
 </svg>`;
 
+function triggerClientDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 export function EditorClient({
   initialProject,
   initialTemplates,
   initialVersions,
+  currentUserUid = null,
+  initialAppSettings = DEFAULT_APP_SETTINGS,
+  initialSyncWarning = null,
 }: EditorClientProps) {
   const [project, setProject] = useState<Project>(initialProject);
   const [templates, setTemplates] = useState<TemplateConfig[]>(initialTemplates);
@@ -111,7 +152,7 @@ export function EditorClient({
   const [dirty, setDirty] = useState(false);
   const [autoSaveActive, setAutoSaveActive] = useState(false);
   const [draggingEntryId, setDraggingEntryId] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(initialSyncWarning || null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // AI Combine Modal state
@@ -123,20 +164,13 @@ export function EditorClient({
   const [exportDpi, setExportDpi] = useState<150 | 300 | 600>(300);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
   const [lastPdfExport, setLastPdfExport] = useState<{
-    exportId: string;
     fileName: string;
     pageCount: number;
-    downloadUrl: string;
-    previewUrl: string;
+    blob: Blob;
+    objectUrl: string;
     uniqueFonts: string[];
   } | null>(null);
-  const [lastPngExport, setLastPngExport] = useState<{
-    dpi: number;
-    pageCount: number;
-    pages: Array<{ pageNumber: number; fileName: string; widthPx: number; heightPx: number; downloadUrl: string }>;
-    zipDownloadUrl: string | null;
-    bundleZipDownloadUrl?: string | null;
-  } | null>(null);
+  const [lastPngExport, setLastPngExport] = useState<ClientPngExportResult | null>(null);
   const [pdfModalUrl, setPdfModalUrl] = useState<string | null>(null);
 
   // Custom template modal
@@ -229,40 +263,33 @@ export function EditorClient({
     setDirty(true);
   };
 
-  const saveProjectToServer = useCallback(async (overrideProject?: Project, isAuto = false): Promise<Project | null> => {
-    const target = overrideProject ?? project;
-    setSaving(true);
-    if (isAuto) setAutoSaveActive(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch(`/api/projects/${target.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: target.title,
-          subject: target.subject,
-          templateId: target.templateId,
-          pageSettings: target.pageSettings,
-          textStyle: target.textStyle,
-          entries: target.entries ?? [],
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Save failed');
-      setDirty(false);
-      if (!isAuto) {
-        setStatusMsg('Saved to database');
-        setTimeout(() => setStatusMsg(null), 2500);
+  const saveProjectToServer = useCallback(
+    async (overrideProject?: Project, isAuto = false, overrideVersions?: ProjectVersion[]): Promise<Project | null> => {
+      const target = overrideProject ?? project;
+      const targetVersions = overrideVersions ?? versions;
+      setSaving(true);
+      if (isAuto) setAutoSaveActive(true);
+      setErrorMsg(null);
+      try {
+        const res = await saveWorkspaceProject(currentUserUid, target, targetVersions);
+        setDirty(false);
+        if (res.warning) {
+          setErrorMsg(res.warning);
+        } else if (!isAuto) {
+          setStatusMsg(currentUserUid ? 'Saved to Cloud Firestore' : 'Saved locally (IndexedDB)');
+          setTimeout(() => setStatusMsg(null), 2500);
+        }
+        return res.project;
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : 'Save failed');
+        return null;
+      } finally {
+        setSaving(false);
+        setAutoSaveActive(false);
       }
-      return data.project as Project;
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Save failed');
-      return null;
-    } finally {
-      setSaving(false);
-      setAutoSaveActive(false);
-    }
-  }, [project]);
+    },
+    [project, versions, currentUserUid]
+  );
 
   // Automatic debounced saving (2.5s after edit)
   useEffect(() => {
@@ -274,37 +301,41 @@ export function EditorClient({
   }, [dirty, saving, exportBusy, project, saveProjectToServer]);
 
   const saveVersionSnapshot = async () => {
-    await saveProjectToServer();
-    const res = await fetch(`/api/projects/${project.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'save_version',
-        note: `Snapshot (${(project.entries ?? []).length} Qs, ${layout.totalPages} pages)`,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok && data.versions) {
-      setVersions(data.versions);
-      setStatusMsg('Version snapshot saved');
-      setTimeout(() => setStatusMsg(null), 2500);
-    }
+    const now = new Date().toISOString();
+    const nextNum = versions.length > 0 ? Math.max(...versions.map((v) => v.versionNumber)) + 1 : 1;
+    const snap: ProjectVersion = {
+      id: uuidv4(),
+      projectId: project.id,
+      versionNumber: nextNum,
+      note: `Snapshot (${(project.entries ?? []).length} Qs, ${layout.totalPages} pages)`,
+      snapshotJson: JSON.stringify(project),
+      createdAt: now,
+    };
+    const nextVersions = [snap, ...versions].slice(0, 10);
+    setVersions(nextVersions);
+    await saveProjectToServer(project, false, nextVersions);
+    setStatusMsg(`Saved version v${nextNum}`);
+    setTimeout(() => setStatusMsg(null), 2500);
   };
 
   const restoreVersion = async (versionId: string) => {
-    const res = await fetch(`/api/projects/${project.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'restore_version', versionId }),
-    });
-    const data = await res.json();
-    if (res.ok && data.project) {
-      commitProject(() => data.project);
-      setVersions(data.versions ?? versions);
-      setDirty(false);
-      setStatusMsg('Version restored');
-      setTimeout(() => setStatusMsg(null), 2500);
-    }
+    const found = versions.find((v) => v.id === versionId);
+    if (!found) return;
+    const snap = JSON.parse(found.snapshotJson) as Project;
+    const restored: Project = {
+      ...project,
+      title: snap.title,
+      subject: snap.subject,
+      templateId: snap.templateId,
+      pageSettings: snap.pageSettings,
+      textStyle: snap.textStyle,
+      entries: snap.entries ?? [],
+    };
+    commitProject(() => restored);
+    await saveProjectToServer(restored, false, versions);
+    setDirty(false);
+    setStatusMsg(`Restored v${found.versionNumber}`);
+    setTimeout(() => setStatusMsg(null), 2500);
   };
 
   const entries = project.entries ?? [];
@@ -395,24 +426,14 @@ export function EditorClient({
     setAiBusyId(entry.id);
     setErrorMsg(null);
     try {
-      if (dirty) {
-        await saveProjectToServer(project, true);
-      }
-      const res = await fetch('/api/ai/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          questionText: entry.questionText,
-          marks: entry.marks,
-          subject: project.subject,
-          includeDiagramSuggestion: true,
-          projectId: project.id,
-          entryId: entry.id,
-          spaceAware: true,
-        }),
+      const data = await generateClientAiAnswer({
+        questionText: entry.questionText,
+        marks: entry.marks,
+        subject: project.subject,
+        settings: initialAppSettings,
+        project,
+        entry,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI generation failed');
       updateEntry(entry.id, {
         answerFormatted: data.answerFormatted,
         answerRaw: entry.answerRaw || data.answerFormatted,
@@ -423,16 +444,8 @@ export function EditorClient({
           ? `${data.reviewNote} | Suggested Diagram: ${data.diagramSuggestion.title}`
           : data.reviewNote,
       });
-      if (data.spaceFit?.spaceWarning) {
-        setErrorMsg(data.spaceFit.spaceWarning);
-      } else {
-        setStatusMsg(
-          data.spaceFit
-            ? `Generated & fitted (${data.spaceFit.measuredHeightPx}/${data.spaceFit.columnHeightPx}px via ${data.provider})`
-            : `Generated ${entry.marks}-mark answer via ${data.provider}`
-        );
-        setTimeout(() => setStatusMsg(null), 3500);
-      }
+      setStatusMsg(`Generated ${entry.marks}-mark answer via ${data.provider}`);
+      setTimeout(() => setStatusMsg(null), 3500);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'AI generation failed');
     } finally {
@@ -450,17 +463,12 @@ export function EditorClient({
     setAiBusyId(entry.id);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/ai/convert', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          questionText: entry.questionText,
-          existingAnswer: source,
-          marks: entry.marks,
-        }),
+      const data = await convertAnswerClient({
+        questionText: entry.questionText,
+        existingAnswer: source,
+        marks: entry.marks,
+        settings: initialAppSettings,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Conversion failed');
       updateEntry(entry.id, {
         answerFormatted: data.answerFormatted,
         aiStatus: 'converted',
@@ -488,17 +496,12 @@ export function EditorClient({
     setAiBusyId(entry.id);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/ai/combine', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          questionText: entry.questionText,
-          answers: nonEmpty,
-          marks: entry.marks,
-        }),
+      const data = await combineAnswersClient({
+        questionText: entry.questionText,
+        answers: nonEmpty,
+        marks: entry.marks,
+        settings: initialAppSettings,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Combine failed');
       updateEntry(entry.id, {
         answerRaw: nonEmpty.join('\n\n---\n\n'),
         answerFormatted: data.answerFormatted,
@@ -518,28 +521,31 @@ export function EditorClient({
   };
 
   const handleDiagramUpload = async (entryId: string, file: File) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('projectId', project.id);
-    const res = await fetch('/api/assets', { method: 'POST', body: fd });
-    const data = await res.json();
-    if (!res.ok) {
-      setErrorMsg(data.error || 'Diagram upload failed');
+    const check = await validateClientUploadedFile(file, ['.png', '.jpg', '.jpeg', '.webp', '.svg']);
+    if (!check.ok) {
+      setErrorMsg(check.error);
       return;
     }
-    const entry = entries.find((e) => e.id === entryId);
-    if (!entry) return;
-    const newDiag: DiagramAttachment = {
-      id: uuidv4(),
-      type: 'image',
-      url: data.url,
-      caption: file.name.replace(/\.[^.]+$/, ''),
-      widthPercent: 88,
-      align: 'center',
-      offsetX: 0,
-      offsetY: 0,
-    };
-    updateEntry(entryId, { diagrams: [...(entry.diagrams ?? []), newDiag] });
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file, 900);
+      const entry = entries.find((e) => e.id === entryId);
+      if (!entry) return;
+      const newDiag: DiagramAttachment = {
+        id: uuidv4(),
+        type: file.name.toLowerCase().endsWith('.svg') ? 'svg' : 'image',
+        ...(file.name.toLowerCase().endsWith('.svg')
+          ? { svgMarkup: await file.text() }
+          : { url: dataUrl }),
+        caption: file.name.replace(/\.[^.]+$/, ''),
+        widthPercent: 88,
+        align: 'center',
+        offsetX: 0,
+        offsetY: 0,
+      };
+      updateEntry(entryId, { diagrams: [...(entry.diagrams ?? []), newDiag] });
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Diagram processing failed');
+    }
   };
 
   const insertSampleDiagram = (entryId: string) => {
@@ -572,64 +578,38 @@ export function EditorClient({
 
   const saveCurrentAsTemplate = async () => {
     if (!newTplName.trim()) return;
-    const res = await fetch('/api/templates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newTplName.trim(),
-        description: `${project.pageSettings.columns} columns · ${project.textStyle.fontSize}pt`,
-        pageSettings: project.pageSettings,
-        textStyle: project.textStyle,
-      }),
+    const tpl = await createCustomTemplate({
+      name: newTplName.trim(),
+      description: `${project.pageSettings.columns} columns · ${project.textStyle.fontSize}pt`,
+      pageSettings: project.pageSettings,
+      textStyle: project.textStyle,
     });
-    const data = await res.json();
-    if (res.ok && data.template) {
-      setTemplates((prev) => [data.template, ...prev]);
-      setNewTplName('');
-      setStatusMsg('Saved custom template');
-      setTimeout(() => setStatusMsg(null), 2500);
-    }
+    setTemplates((prev) => [tpl, ...prev]);
+    setNewTplName('');
+    setStatusMsg('Saved custom template');
+    setTimeout(() => setStatusMsg(null), 2500);
   };
 
   const handleExportPdf = async (openPreviewModal = false) => {
-    setExportBusy('Generating genuine vector A4 PDF...');
+    setExportBusy('Generating selectable-text A4 PDF inside browser...');
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/export/pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: project.id,
-          projectPatch: {
-            title: project.title,
-            subject: project.subject,
-            templateId: project.templateId,
-            pageSettings: project.pageSettings,
-            textStyle: project.textStyle,
-            entries: project.entries ?? [],
-          },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'PDF export failed');
-      setDirty(false);
+      const res = await generateClientVectorPdf(project);
+      if (lastPdfExport?.objectUrl) URL.revokeObjectURL(lastPdfExport.objectUrl);
+      const objectUrl = URL.createObjectURL(res.blob);
       setLastPdfExport({
-        exportId: data.exportId,
-        fileName: data.fileName,
-        pageCount: data.pageCount,
-        downloadUrl: data.downloadUrl,
-        previewUrl: data.previewUrl,
-        uniqueFonts: data.inspection?.uniqueFonts ?? [],
+        fileName: res.fileName,
+        pageCount: res.pageCount,
+        blob: res.blob,
+        objectUrl,
+        uniqueFonts: res.embeddedFonts,
       });
       if (openPreviewModal) {
-        setPdfModalUrl(data.previewUrl);
+        setPdfModalUrl(objectUrl);
       } else {
-        const a = document.createElement('a');
-        a.href = data.downloadUrl;
-        a.download = data.fileName;
-        a.click();
+        triggerClientDownload(res.blob, res.fileName);
       }
-      setStatusMsg(`PDF ready (${data.pageCount} A4 pages)`);
+      setStatusMsg(`Vector A4 PDF ready (${res.pageCount} page${res.pageCount === 1 ? '' : 's'})`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'PDF export failed');
     } finally {
@@ -641,28 +621,12 @@ export function EditorClient({
     setExportBusy(`Rendering Ultra-HD PNG pages at ${exportDpi} DPI...`);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/export/png', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: project.id,
-          dpi: exportDpi,
-          includeZip: true,
-          projectPatch: {
-            title: project.title,
-            subject: project.subject,
-            templateId: project.templateId,
-            pageSettings: project.pageSettings,
-            textStyle: project.textStyle,
-            entries: project.entries ?? [],
-          },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'PNG export failed');
-      setDirty(false);
-      setLastPngExport(data);
-      setStatusMsg(`Rendered ${data.pageCount} PNG pages at ${exportDpi} DPI`);
+      if (lastPngExport) {
+        lastPngExport.pages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      }
+      const res = await generateClientPngsAndZip(project, exportDpi, (m) => setExportBusy(m));
+      setLastPngExport(res);
+      setStatusMsg(`Rendered ${res.pageCount} PNG page(s) at ${exportDpi} DPI`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'PNG export failed');
     } finally {
@@ -671,41 +635,47 @@ export function EditorClient({
   };
 
   const handleSharePdf = async () => {
-    const url = lastPdfExport?.previewUrl;
-    if (!url) {
-      await handleExportPdf(true);
-      return;
-    }
-    const absUrl = `${window.location.origin}${url}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: project.title, url: absUrl });
+    try {
+      const pdf = lastPdfExport ?? (await (async () => {
+        setExportBusy('Preparing PDF to share...');
+        const r = await generateClientVectorPdf(project);
+        const objUrl = URL.createObjectURL(r.blob);
+        const next = { fileName: r.fileName, pageCount: r.pageCount, blob: r.blob, objectUrl: objUrl, uniqueFonts: r.embeddedFonts };
+        setLastPdfExport(next);
+        return next;
+      })());
+      const file = new File([pdf.blob], pdf.fileName, { type: 'application/pdf' });
+      if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ title: project.title, files: [file] });
         return;
-      } catch {
-        // fallback to clipboard
       }
+      triggerClientDownload(pdf.blob, pdf.fileName);
+      setStatusMsg('PDF downloaded (browser share sheet unavailable on this device)');
+      setTimeout(() => setStatusMsg(null), 2500);
+    } catch {
+      // User cancelled share or fallback
+    } finally {
+      setExportBusy(null);
     }
-    await navigator.clipboard?.writeText(absUrl);
-    setStatusMsg('PDF link copied to clipboard');
-    setTimeout(() => setStatusMsg(null), 2500);
   };
 
   const handleImportInsideEditor = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setExportBusy('Extracting content from PDF...');
+    setExportBusy('Extracting PDF content inside browser...');
     setErrorMsg(null);
     try {
-      await saveProjectToServer();
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('projectId', project.id);
-      const res = await fetch('/api/import/pdf', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Import failed');
-      commitProject(() => data.project);
-      setDirty(false);
-      setStatusMsg(`Imported ${data.extractedCount} items from ${file.name}`);
+      const outcome = await importPdfInBrowser(file, {
+        ocrLang: 'eng+hin',
+        enableOcrForScanned: true,
+        onProgress: (m) => setExportBusy(m),
+      });
+      const added = parsedItemsToEntries(project.id, outcome.items, entries.length);
+      commitProject((prev) => ({
+        ...prev,
+        entries: [...(prev.entries ?? []), ...added],
+      }));
+      setStatusMsg(`Imported ${added.length} item(s) from ${file.name}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'PDF import failed');
     } finally {
@@ -719,24 +689,27 @@ export function EditorClient({
     if (leftTab === 'qa') {
       return (
         <div className="flex flex-col h-full">
-          <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+          <div className="p-3 border-b border-[#E5E5E5] flex items-center justify-between gap-2 bg-[#FAFAFA]">
             <button
               onClick={addEntry}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold rounded-xl shadow-xs cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" /> Add Question
             </button>
-            <label className="inline-flex items-center gap-1 px-2.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-blue-600" /> PDF
+            <label className="inline-flex items-center gap-1 px-2.5 py-2 bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] text-xs font-bold rounded-xl cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#E31E24]" /> PDF
               <input type="file" accept=".pdf" className="hidden" onChange={handleImportInsideEditor} />
             </label>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
             {entries.length === 0 && (
-              <div className="text-center py-8 px-4 border border-dashed border-slate-300 rounded-xl bg-white">
-                <p className="text-sm font-medium text-slate-700">No questions yet</p>
-                <p className="text-xs text-slate-500 mt-1">
+              <div className="text-center py-8 px-4 border border-dashed border-[#D4D4D4] rounded-2xl bg-white space-y-2">
+                <div className="flex justify-center">
+                  <BrandMark variant="symbol" compact />
+                </div>
+                <p className="text-sm font-bold text-[#111111]">No questions yet</p>
+                <p className="text-xs text-[#525252]">
                   Add a question manually or import a PDF question bank.
                 </p>
               </div>
@@ -772,55 +745,55 @@ export function EditorClient({
                   onClick={() => setSelectedEntryId(entry.id)}
                   className={`rounded-xl border transition-all bg-white ${
                     isSelected
-                      ? 'border-blue-600 ring-2 ring-blue-100'
+                      ? 'border-[#E31E24] ring-2 ring-[#FEF2F2]'
                       : entry.needsReview
-                        ? 'border-amber-400 bg-amber-50/30 hover:border-amber-500'
-                        : 'border-slate-200 hover:border-blue-300'
+                        ? 'border-[#111111] bg-[#FAFAFA] hover:border-[#E31E24]'
+                        : 'border-[#E5E5E5] hover:border-[#111111]'
                   }`}
                 >
                   <div className="p-2.5 flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <GripVertical className="w-3.5 h-3.5 text-slate-300 cursor-grab shrink-0" />
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[11px] font-bold">
+                        <GripVertical className="w-3.5 h-3.5 text-[#A3A3A3] cursor-grab shrink-0" />
+                        <span className="px-1.5 py-0.5 rounded bg-[#E31E24] text-white text-[10px] font-bold">
                           {entry.questionNumber || `Q${idx + 1}`}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-[#F5F5F5] border border-[#E5E5E5] text-[#111111] text-[10px] font-bold">
                           {entry.marks} Marks
                         </span>
                         {entry.ocrConfidence !== null && entry.ocrConfidence !== undefined && (
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                               entry.ocrConfidence < 82
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-emerald-50 text-emerald-700'
+                                ? 'bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24]'
+                                : 'bg-[#F5F5F5] text-[#111111]'
                             }`}
                           >
                             OCR {entry.ocrConfidence}%
                           </span>
                         )}
                         {entry.aiStatus === 'generated' && (
-                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold">
                             AI Generated
                           </span>
                         )}
                         {entry.needsReview && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] text-[10px] font-bold">
                             Needs Review
                           </span>
                         )}
                         {isHiddenOverflow && (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#E5E5E5] text-[#111111] text-[10px] font-bold">
                             Hidden (Capacity)
                           </span>
                         )}
                         {isColOverflow && (
-                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#E31E24] text-white text-[10px] font-bold">
                             Exceeds Column
                           </span>
                         )}
                       </div>
-                      <p className="text-xs font-semibold text-slate-900 mt-1 line-clamp-2">
+                      <p className="text-xs font-bold text-[#111111] mt-1 line-clamp-2">
                         {entry.questionText || 'Untitled question'}
                       </p>
                     </div>
@@ -831,7 +804,7 @@ export function EditorClient({
                           ev.stopPropagation();
                           moveEntry(entry.id, -1);
                         }}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                        className="p-1 text-[#737373] hover:text-[#111111] rounded cursor-pointer"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -841,7 +814,7 @@ export function EditorClient({
                           ev.stopPropagation();
                           moveEntry(entry.id, 1);
                         }}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                        className="p-1 text-[#737373] hover:text-[#111111] rounded cursor-pointer"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
@@ -851,7 +824,7 @@ export function EditorClient({
                           ev.stopPropagation();
                           duplicateEntry(entry.id);
                         }}
-                        className="p-1 text-slate-400 hover:text-blue-600 rounded"
+                        className="p-1 text-[#737373] hover:text-[#111111] rounded cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
@@ -861,7 +834,7 @@ export function EditorClient({
                           ev.stopPropagation();
                           deleteEntry(entry.id);
                         }}
-                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        className="p-1 text-[#737373] hover:text-[#E31E24] rounded cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -875,7 +848,7 @@ export function EditorClient({
                         ev.stopPropagation();
                         setEditingEntryId(isEditing ? null : entry.id);
                       }}
-                      className="text-[11px] font-semibold px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700"
+                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#111111] hover:bg-[#262626] text-white cursor-pointer"
                     >
                       {isEditing ? 'Close Editor' : 'Edit Q&A'}
                     </button>
@@ -885,7 +858,7 @@ export function EditorClient({
                         ev.stopPropagation();
                         handleAiGenerate(entry);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] text-[#E31E24] disabled:opacity-50 cursor-pointer"
                     >
                       {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
                       AI Answer
@@ -896,9 +869,9 @@ export function EditorClient({
                         ev.stopPropagation();
                         handleAiConvert(entry);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-[#F5F5F5] border border-[#D4D4D4] hover:border-[#111111] text-[#111111] disabled:opacity-50 cursor-pointer"
                     >
-                      <Wand2 className="w-3 h-3" /> Format
+                      <Wand2 className="w-3 h-3 text-[#E31E24]" /> Format
                     </button>
                     <button
                       onClick={(ev) => {
@@ -911,32 +884,32 @@ export function EditorClient({
                         ]);
                         setCombineEntryId(entry.id);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded bg-purple-50 hover:bg-purple-100 text-purple-700"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] cursor-pointer"
                     >
-                      <Layers className="w-3 h-3" /> Combine
+                      <Layers className="w-3 h-3 text-[#111111]" /> Combine
                     </button>
                   </div>
 
                   {isEditing && (
                     <div
                       onClick={(ev) => ev.stopPropagation()}
-                      className="border-t border-slate-200 p-2.5 space-y-2.5 bg-slate-50/70 rounded-b-xl"
+                      className="border-t border-[#E5E5E5] p-2.5 space-y-2.5 bg-[#FAFAFA] rounded-b-xl"
                     >
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div>
-                          <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">Q. No.</label>
+                          <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">Q. No.</label>
                           <input
                             value={entry.questionNumber}
                             onChange={(e) => updateEntry(entry.id, { questionNumber: e.target.value })}
-                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-slate-300 rounded bg-white"
+                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
                           />
                         </div>
                         <div>
-                          <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">Marks</label>
+                          <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">Marks</label>
                           <select
                             value={entry.marks}
                             onChange={(e) => updateEntry(entry.id, { marks: Number(e.target.value) })}
-                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-slate-300 rounded bg-white"
+                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
                           >
                             {[2, 4, 6, 8, 10, 12, 16, 25].map((m) => (
                               <option key={m} value={m}>
@@ -946,45 +919,45 @@ export function EditorClient({
                           </select>
                         </div>
                         <div>
-                          <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">Module</label>
+                          <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">Module</label>
                           <input
                             value={entry.moduleName}
                             placeholder="Optional"
                             onChange={(e) => updateEntry(entry.id, { moduleName: e.target.value })}
-                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-slate-300 rounded bg-white"
+                            className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">Heading / Topic Title</label>
+                        <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">Heading / Topic Title</label>
                         <input
                           value={entry.title}
                           onChange={(e) => updateEntry(entry.id, { title: e.target.value })}
-                          className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-slate-300 rounded bg-white font-semibold"
+                          className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] font-bold focus:border-[#E31E24] focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">Question Text</label>
+                        <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">Question Text</label>
                         <textarea
                           rows={2}
                           value={entry.questionText}
                           onChange={(e) => updateEntry(entry.id, { questionText: e.target.value })}
-                          className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-slate-300 rounded bg-white"
+                          className="w-full px-2.5 py-1.5 sm:py-1 text-sm sm:text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
                         />
                       </div>
 
                       <div>
                         <div className="flex items-center justify-between">
-                          <label className="text-[11px] sm:text-[10px] font-semibold text-slate-600">
+                          <label className="text-[11px] sm:text-[10px] font-bold text-[#525252]">
                             Formatted Micro Notes Answer
                           </label>
                           {entry.needsReview && (
                             <button
                               type="button"
                               onClick={() => updateEntry(entry.id, { needsReview: false, aiStatus: 'approved' })}
-                              className="inline-flex items-center gap-1 text-[11px] sm:text-[10px] font-semibold text-emerald-700 hover:underline"
+                              className="inline-flex items-center gap-1 text-[11px] sm:text-[10px] font-bold text-[#E31E24] hover:underline cursor-pointer"
                             >
                               <CheckCircle2 className="w-3 h-3" /> Approve
                             </button>
@@ -995,24 +968,24 @@ export function EditorClient({
                           value={entry.answerFormatted}
                           onChange={(e) => updateEntry(entry.id, { answerFormatted: e.target.value })}
                           placeholder="1. Introduction&#10;Enter structured answer..."
-                          className="w-full px-2.5 py-1.5 text-sm sm:text-xs font-mono border border-slate-300 rounded bg-white leading-relaxed"
+                          className="w-full px-2.5 py-1.5 text-sm sm:text-xs font-mono border border-[#D4D4D4] rounded-lg bg-white text-[#111111] leading-relaxed focus:border-[#E31E24] focus:outline-none"
                         />
                         {entry.reviewNote && (
-                          <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                          <p className="text-[10px] text-[#E31E24] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1 font-medium">
                             {entry.reviewNote}
                           </p>
                         )}
                       </div>
 
                       {/* Diagrams section */}
-                      <div className="pt-1 border-t border-slate-200">
+                      <div className="pt-1 border-t border-[#E5E5E5]">
                         <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-semibold text-slate-600 uppercase">
-                            Diagrams & Images ({entry.diagrams?.length ?? 0})
+                          <span className="text-[10px] font-bold text-[#525252] uppercase">
+                            Diagrams &amp; Images ({entry.diagrams?.length ?? 0})
                           </span>
                           <div className="flex gap-1.5">
-                            <label className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded bg-white border border-slate-300 cursor-pointer hover:bg-slate-50">
-                              <ImageIcon className="w-3 h-3 text-blue-600" /> Upload
+                            <label className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded bg-white border border-[#D4D4D4] cursor-pointer hover:border-[#111111]">
+                              <ImageIcon className="w-3 h-3 text-[#E31E24]" /> Upload
                               <input
                                 type="file"
                                 accept="image/*"
@@ -1026,7 +999,7 @@ export function EditorClient({
                             </label>
                             <button
                               onClick={() => insertSampleDiagram(entry.id)}
-                              className="text-[10px] font-semibold px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50"
+                              className="text-[10px] font-bold px-2 py-1 rounded bg-white border border-[#D4D4D4] hover:border-[#111111] cursor-pointer"
                             >
                               + Block SVG
                             </button>
@@ -1034,7 +1007,7 @@ export function EditorClient({
                         </div>
 
                         {(entry.diagrams ?? []).map((d) => (
-                          <div key={d.id} className="p-2 bg-white border border-slate-200 rounded mb-1.5 space-y-1.5">
+                          <div key={d.id} className="p-2 bg-white border border-[#E5E5E5] rounded mb-1.5 space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
                               <input
                                 value={d.caption}
@@ -1046,7 +1019,7 @@ export function EditorClient({
                                     ),
                                   })
                                 }
-                                className="flex-1 text-[11px] px-1.5 py-0.5 border border-slate-200 rounded"
+                                className="flex-1 text-[11px] px-1.5 py-0.5 border border-[#D4D4D4] rounded"
                               />
                               <button
                                 onClick={() =>
@@ -1054,7 +1027,7 @@ export function EditorClient({
                                     diagrams: entry.diagrams.filter((x) => x.id !== d.id),
                                   })
                                 }
-                                className="text-red-500 hover:text-red-700"
+                                className="text-[#E31E24] hover:text-[#B01419] cursor-pointer"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -1073,7 +1046,7 @@ export function EditorClient({
                                     ),
                                   })
                                 }
-                                className="flex-1"
+                                className="flex-1 accent-[#E31E24]"
                               />
                               <select
                                 value={d.align}
@@ -1086,7 +1059,7 @@ export function EditorClient({
                                     ),
                                   })
                                 }
-                                className="border border-slate-200 rounded px-1 py-0.5"
+                                className="border border-[#D4D4D4] rounded px-1 py-0.5"
                               >
                                 <option value="left">Left</option>
                                 <option value="center">Center</option>
@@ -1109,7 +1082,7 @@ export function EditorClient({
     if (leftTab === 'pages') {
       return (
         <div className="p-3 space-y-2 overflow-y-auto h-full">
-          <div className="text-xs font-semibold text-slate-600 mb-2">
+          <div className="text-xs font-bold text-[#525252] mb-2">
             Document Pages ({layout.totalPages} A4 Pages)
           </div>
           {layout.pages.map((p) => {
@@ -1123,19 +1096,19 @@ export function EditorClient({
                   setActivePageNum(p.pageNumber);
                   setShowAllPages(false);
                 }}
-                className={`w-full text-left p-2.5 rounded-xl border transition-all ${
+                className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
                   activePageNum === p.pageNumber && !showAllPages
-                    ? 'border-blue-600 bg-blue-50/70'
-                    : 'border-slate-200 bg-white hover:border-blue-300'
+                    ? 'border-[#E31E24] bg-[#FEF2F2]'
+                    : 'border-[#E5E5E5] bg-white hover:border-[#111111]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900">Page {p.pageNumber}</span>
-                  <span className="text-[10px] font-medium text-slate-500">
+                  <span className="text-xs font-bold text-[#111111]">Page {p.pageNumber}</span>
+                  <span className="text-[10px] font-bold text-[#E31E24]">
                     {p.columns.length} cols
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-600 mt-1 truncate">
+                <div className="text-[11px] text-[#525252] mt-1 truncate">
                   {qNums.length > 0 ? qNums.join(', ') : 'Empty page'}
                 </div>
               </button>
@@ -1148,18 +1121,18 @@ export function EditorClient({
     if (leftTab === 'templates') {
       return (
         <div className="p-3 space-y-3 overflow-y-auto h-full">
-          <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-2.5 space-y-2">
-            <div className="text-[11px] font-bold text-blue-900">Save Current Layout as Template</div>
+          <div className="bg-[#FAFAFA] border border-[#E5E5E5] rounded-xl p-2.5 space-y-2">
+            <div className="text-[11px] font-bold text-[#111111]">Save Current Layout as Template</div>
             <div className="flex gap-1.5">
               <input
                 value={newTplName}
                 onChange={(e) => setNewTplName(e.target.value)}
                 placeholder="Template name..."
-                className="flex-1 text-xs px-2 py-1.5 rounded-lg border border-blue-200 bg-white"
+                className="flex-1 text-xs px-2 py-1.5 rounded-lg border border-[#D4D4D4] bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
               />
               <button
                 onClick={saveCurrentAsTemplate}
-                className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
+                className="px-2.5 py-1.5 rounded-lg bg-[#E31E24] text-white text-xs font-bold hover:bg-[#C8191E] cursor-pointer"
               >
                 Save
               </button>
@@ -1173,17 +1146,17 @@ export function EditorClient({
                 <button
                   key={tpl.id}
                   onClick={() => applyTemplate(tpl)}
-                  className={`w-full text-left p-3 rounded-xl border transition-all bg-white ${
-                    active ? 'border-blue-600 ring-2 ring-blue-100' : 'border-slate-200 hover:border-blue-300'
+                  className={`w-full text-left p-3 rounded-xl border transition-all bg-white cursor-pointer ${
+                    active ? 'border-[#E31E24] ring-2 ring-[#FEF2F2]' : 'border-[#E5E5E5] hover:border-[#111111]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900">{tpl.name}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold shrink-0">
+                    <span className="text-xs font-bold text-[#111111]">{tpl.name}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111111] text-white font-bold shrink-0">
                       {tpl.previewBadge}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">{tpl.description}</p>
+                  <p className="text-[11px] text-[#525252] mt-1">{tpl.description}</p>
                 </button>
               );
             })}
@@ -1196,26 +1169,26 @@ export function EditorClient({
       <div className="p-3 space-y-2.5 overflow-y-auto h-full">
         <button
           onClick={saveVersionSnapshot}
-          className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
+          className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[#E31E24] text-white text-xs font-bold hover:bg-[#C8191E] cursor-pointer"
         >
           <History className="w-3.5 h-3.5" /> Save Version Snapshot
         </button>
         {versions.length === 0 ? (
-          <p className="text-xs text-slate-500 text-center py-6">No saved snapshots yet.</p>
+          <p className="text-xs text-[#525252] text-center py-6">No saved snapshots yet.</p>
         ) : (
           versions.map((v) => (
-            <div key={v.id} className="p-2.5 rounded-xl border border-slate-200 bg-white space-y-1">
+            <div key={v.id} className="p-2.5 rounded-xl border border-[#E5E5E5] bg-white space-y-1">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">v{v.versionNumber}</span>
+                <span className="text-xs font-bold text-[#111111]">v{v.versionNumber}</span>
                 <button
                   onClick={() => restoreVersion(v.id)}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
+                  className="text-[11px] font-bold text-[#E31E24] hover:underline cursor-pointer"
                 >
                   Restore
                 </button>
               </div>
-              <p className="text-[11px] text-slate-600">{v.note}</p>
-              <p className="text-[10px] text-slate-400">
+              <p className="text-[11px] text-[#525252]">{v.note}</p>
+              <p className="text-[10px] text-[#737373]">
                 {(v.createdAt || '').slice(0, 16).replace('T', ' ')} UTC
               </p>
             </div>
@@ -1238,15 +1211,15 @@ export function EditorClient({
 
       return (
         <div className="p-3 space-y-4 overflow-y-auto h-full">
-          {/* Font Size (Initial Default: 13) */}
-          <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/40 space-y-2.5">
+          {/* Font Size */}
+          <div className="p-3 rounded-xl border border-[#E5E5E5] bg-[#FAFAFA] space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">
-                Text Size: <span className="text-blue-700">{currentSize} pt</span>
+              <span className="text-xs font-bold text-[#111111]">
+                Text Size: <span className="text-[#E31E24]">{currentSize} pt</span>
               </span>
               <button
                 onClick={() => setFontSize(DEFAULT_TEXT_STYLE.fontSize)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E31E24] hover:underline cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" /> Reset ({DEFAULT_TEXT_STYLE.fontSize})
               </button>
@@ -1256,7 +1229,7 @@ export function EditorClient({
               <button
                 aria-label="Decrease font size"
                 onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, ts.fontSize - 1))}
-                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50"
+                className="p-1.5 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] cursor-pointer"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -1267,12 +1240,12 @@ export function EditorClient({
                 step={0.5}
                 value={ts.fontSize}
                 onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
-                className="flex-1 accent-blue-600"
+                className="flex-1 accent-[#E31E24]"
               />
               <button
                 aria-label="Increase font size"
                 onClick={() => setFontSize(ts.fontSize + 1)}
-                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50"
+                className="p-1.5 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -1283,7 +1256,7 @@ export function EditorClient({
                 step={0.5}
                 value={ts.fontSize}
                 onChange={(e) => setFontSize(Math.max(ps.minFontSizePt ?? 7, Number(e.target.value)))}
-                className="w-14 px-1.5 py-1 text-xs text-center border border-slate-300 rounded-lg bg-white font-semibold"
+                className="w-14 px-1.5 py-1 text-xs text-center border border-[#D4D4D4] rounded-lg bg-white font-bold"
               />
             </div>
 
@@ -1292,10 +1265,10 @@ export function EditorClient({
                 <button
                   key={sz}
                   onClick={() => setFontSize(Math.max(ps.minFontSizePt ?? 7, sz))}
-                  className={`px-2 py-0.5 text-[11px] rounded font-semibold ${
+                  className={`px-2 py-0.5 text-[11px] rounded font-bold cursor-pointer ${
                     ts.fontSize === sz
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:border-blue-400'
+                      ? 'bg-[#E31E24] text-white'
+                      : 'bg-white border border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
                   }`}
                 >
                   {sz}
@@ -1306,7 +1279,7 @@ export function EditorClient({
 
           {/* Font Family & Decoration */}
           <div className="space-y-2">
-            <label className="text-[11px] font-bold text-slate-600 uppercase">Font Family</label>
+            <label className="text-[11px] font-bold text-[#525252] uppercase">Font Family</label>
             <select
               value={ts.fontFamily}
               onChange={(e) =>
@@ -1315,7 +1288,7 @@ export function EditorClient({
                   textStyle: { ...p.textStyle, fontFamily: e.target.value as FontFamilyId },
                 }))
               }
-              className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              className="w-full px-2.5 py-2 text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111]"
             >
               <option value="times">Times New Roman (Classic Print)</option>
               <option value="inter">Inter / Clean Sans</option>
@@ -1328,8 +1301,8 @@ export function EditorClient({
               <button
                 title="Bold"
                 onClick={() => commitProject((p) => ({ ...p, textStyle: { ...p.textStyle, bold: !ts.bold } }))}
-                className={`p-2 rounded-lg border flex justify-center ${
-                  ts.bold ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-300'
+                className={`p-2 rounded-lg border flex justify-center cursor-pointer ${
+                  ts.bold ? 'bg-[#E31E24] text-white border-[#E31E24]' : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 <Bold className="w-3.5 h-3.5" />
@@ -1337,8 +1310,8 @@ export function EditorClient({
               <button
                 title="Italic"
                 onClick={() => commitProject((p) => ({ ...p, textStyle: { ...p.textStyle, italic: !ts.italic } }))}
-                className={`p-2 rounded-lg border flex justify-center ${
-                  ts.italic ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-300'
+                className={`p-2 rounded-lg border flex justify-center cursor-pointer ${
+                  ts.italic ? 'bg-[#E31E24] text-white border-[#E31E24]' : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 <Italic className="w-3.5 h-3.5" />
@@ -1348,8 +1321,8 @@ export function EditorClient({
                 onClick={() =>
                   commitProject((p) => ({ ...p, textStyle: { ...p.textStyle, underline: !ts.underline } }))
                 }
-                className={`p-2 rounded-lg border flex justify-center ${
-                  ts.underline ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-300'
+                className={`p-2 rounded-lg border flex justify-center cursor-pointer ${
+                  ts.underline ? 'bg-[#E31E24] text-white border-[#E31E24]' : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 <Underline className="w-3.5 h-3.5" />
@@ -1358,10 +1331,10 @@ export function EditorClient({
                 <button
                   key={al}
                   onClick={() => commitProject((p) => ({ ...p, textStyle: { ...p.textStyle, textAlign: al } }))}
-                  className={`py-1.5 text-[10px] font-bold uppercase rounded-lg border ${
+                  className={`py-1.5 text-[10px] font-bold uppercase rounded-lg border cursor-pointer ${
                     ts.textAlign === al
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white border-slate-300 text-slate-700'
+                      ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                      : 'bg-white border-[#D4D4D4] text-[#111111]'
                   }`}
                 >
                   {al.slice(0, 4)}
@@ -1371,12 +1344,12 @@ export function EditorClient({
           </div>
 
           {/* Spacing Controls */}
-          <div className="space-y-2.5 pt-2 border-t border-slate-200">
-            <label className="text-[11px] font-bold text-slate-600 uppercase">Spacing & Heading</label>
+          <div className="space-y-2.5 pt-2 border-t border-[#E5E5E5]">
+            <label className="text-[11px] font-bold text-[#525252] uppercase">Spacing &amp; Heading</label>
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <span>Heading Size</span>
-                <span className="font-semibold">{ts.headingSize} pt</span>
+                <span className="font-bold">{ts.headingSize} pt</span>
               </div>
               <input
                 type="range"
@@ -1390,14 +1363,14 @@ export function EditorClient({
                     textStyle: { ...p.textStyle, headingSize: Number(e.target.value) },
                   }))
                 }
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
 
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <span>Line Spacing</span>
-                <span className="font-semibold">{ts.lineHeight.toFixed(2)}</span>
+                <span className="font-bold">{ts.lineHeight.toFixed(2)}</span>
               </div>
               <input
                 type="range"
@@ -1411,14 +1384,14 @@ export function EditorClient({
                     textStyle: { ...p.textStyle, lineHeight: Number(e.target.value) },
                   }))
                 }
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
 
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <span>Letter Spacing</span>
-                <span className="font-semibold">{ts.letterSpacing} px</span>
+                <span className="font-bold">{ts.letterSpacing} px</span>
               </div>
               <input
                 type="range"
@@ -1432,14 +1405,14 @@ export function EditorClient({
                     textStyle: { ...p.textStyle, letterSpacing: Number(e.target.value) },
                   }))
                 }
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
 
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <span>Paragraph Spacing</span>
-                <span className="font-semibold">{ts.paragraphSpacing} px</span>
+                <span className="font-bold">{ts.paragraphSpacing} px</span>
               </div>
               <input
                 type="range"
@@ -1453,18 +1426,18 @@ export function EditorClient({
                     textStyle: { ...p.textStyle, paragraphSpacing: Number(e.target.value) },
                   }))
                 }
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
           </div>
 
           {/* Color Controls */}
-          <div className="space-y-2 pt-2 border-t border-slate-200">
+          <div className="space-y-2 pt-2 border-t border-[#E5E5E5]">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-slate-600 uppercase flex items-center gap-1">
-                <Palette className="w-3.5 h-3.5 text-blue-600" /> Colors
+              <label className="text-[11px] font-bold text-[#525252] uppercase flex items-center gap-1">
+                <Palette className="w-3.5 h-3.5 text-[#E31E24]" /> Colors
               </label>
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
+              <label className="flex items-center gap-1.5 text-[11px] font-bold text-[#111111]">
                 <input
                   type="checkbox"
                   checked={ps.printMonochrome}
@@ -1474,12 +1447,13 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, printMonochrome: e.target.checked },
                     }))
                   }
+                  className="accent-[#E31E24]"
                 />
-                Print B&W
+                Print B&amp;W
               </label>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-xs flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+              <label className="text-xs flex items-center justify-between p-2 border border-[#E5E5E5] rounded-lg bg-white">
                 <span>Text</span>
                 <input
                   type="color"
@@ -1494,7 +1468,7 @@ export function EditorClient({
                   className="w-6 h-6 rounded cursor-pointer"
                 />
               </label>
-              <label className="text-xs flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+              <label className="text-xs flex items-center justify-between p-2 border border-[#E5E5E5] rounded-lg bg-white">
                 <span>Accent</span>
                 <input
                   type="color"
@@ -1535,19 +1509,19 @@ export function EditorClient({
 
       return (
         <div className="p-3 space-y-4 overflow-y-auto h-full">
-          <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs">
-            <div className="font-bold text-blue-900">
+          <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs">
+            <div className="font-bold text-[#111111]">
               {selectedEntry
                 ? `Selected Block: ${selectedEntry.questionNumber}`
                 : 'Global Block Position & Padding'}
             </div>
-            <p className="text-[11px] text-blue-700 mt-0.5">
+            <p className="text-[11px] text-[#525252] mt-0.5">
               Click any question on the A4 page to customize its individual size, padding, color, or position.
             </p>
             {selectedEntry && (
               <button
                 onClick={() => updateEntry(selectedEntry.id, { styleOverrides: {} })}
-                className="mt-1.5 text-[11px] font-semibold text-blue-700 hover:underline"
+                className="mt-1.5 text-[11px] font-bold text-[#E31E24] hover:underline cursor-pointer"
               >
                 Reset Block Overrides
               </button>
@@ -1557,7 +1531,7 @@ export function EditorClient({
           {selectedEntry && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs">
-                <span className="font-semibold">Block Font Size</span>
+                <span className="font-bold">Block Font Size</span>
                 <span>{ov.fontSize ?? ts.fontSize} pt</span>
               </div>
               <input
@@ -1567,7 +1541,7 @@ export function EditorClient({
                 step={0.5}
                 value={ov.fontSize ?? ts.fontSize}
                 onChange={(e) => updateTarget({ fontSize: Number(e.target.value) })}
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
           )}
@@ -1576,7 +1550,7 @@ export function EditorClient({
           <div className="space-y-2.5">
             <div>
               <div className="flex justify-between text-xs mb-1">
-                <span className="font-semibold">Padding</span>
+                <span className="font-bold">Padding</span>
                 <span>{pad} px</span>
               </div>
               <input
@@ -1585,12 +1559,12 @@ export function EditorClient({
                 max={16}
                 value={pad}
                 onChange={(e) => updateTarget({ paddingPx: Number(e.target.value) })}
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
             <div>
               <div className="flex justify-between text-xs mb-1">
-                <span className="font-semibold">Block Margin</span>
+                <span className="font-bold">Block Margin</span>
                 <span>{mar} px</span>
               </div>
               <input
@@ -1599,20 +1573,20 @@ export function EditorClient({
                 max={16}
                 value={mar}
                 onChange={(e) => updateTarget({ marginPx: Number(e.target.value) })}
-                className="w-full accent-blue-600"
+                className="w-full accent-[#E31E24]"
               />
             </div>
           </div>
 
           {/* Relative Position / Nudge */}
-          <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-2.5">
+          <div className="p-3 rounded-xl border border-[#E5E5E5] bg-white space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <Move className="w-3.5 h-3.5 text-blue-600" /> Position & Relative Offset
+              <span className="text-xs font-bold text-[#111111] flex items-center gap-1">
+                <Move className="w-3.5 h-3.5 text-[#E31E24]" /> Position &amp; Relative Offset
               </span>
               <button
                 onClick={() => updateTarget({ offsetX: 0, offsetY: 0 })}
-                className="text-[11px] font-semibold text-blue-600 hover:underline"
+                className="text-[11px] font-bold text-[#E31E24] hover:underline cursor-pointer"
               >
                 Center (0, 0)
               </button>
@@ -1621,30 +1595,30 @@ export function EditorClient({
               <div />
               <button
                 onClick={() => updateTarget({ offsetY: oy - step })}
-                className="p-2 rounded-lg border border-slate-300 hover:bg-blue-50 flex justify-center"
+                className="p-2 rounded-lg border border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2] flex justify-center cursor-pointer"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
               </button>
               <div />
               <button
                 onClick={() => updateTarget({ offsetX: ox - step })}
-                className="p-2 rounded-lg border border-slate-300 hover:bg-blue-50 text-xs font-bold"
+                className="p-2 rounded-lg border border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2] text-xs font-bold cursor-pointer"
               >
                 ←
               </button>
-              <div className="p-2 text-center text-[10px] font-mono bg-slate-100 rounded-lg">
+              <div className="p-2 text-center text-[10px] font-mono bg-[#F5F5F5] rounded-lg">
                 {ox},{oy}
               </div>
               <button
                 onClick={() => updateTarget({ offsetX: ox + step })}
-                className="p-2 rounded-lg border border-slate-300 hover:bg-blue-50 text-xs font-bold"
+                className="p-2 rounded-lg border border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2] text-xs font-bold cursor-pointer"
               >
                 →
               </button>
               <div />
               <button
                 onClick={() => updateTarget({ offsetY: oy + step })}
-                className="p-2 rounded-lg border border-slate-300 hover:bg-blue-50 flex justify-center"
+                className="p-2 rounded-lg border border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2] flex justify-center cursor-pointer"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
               </button>
@@ -1660,7 +1634,7 @@ export function EditorClient({
         <div className="p-3 space-y-4 overflow-y-auto h-full">
           {/* Distribution Mode */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold text-slate-600 uppercase block">
+            <label className="text-[11px] font-bold text-[#525252] uppercase block">
               Page Distribution Mode
             </label>
             <select
@@ -1674,16 +1648,16 @@ export function EditorClient({
                   },
                 }))
               }
-              className="w-full px-2.5 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+              className="w-full px-2.5 py-2 text-xs font-bold border border-[#D4D4D4] rounded-lg bg-white text-[#111111]"
             >
               <option value="strict-single-page">Strict Single-Page 4-Col (Default)</option>
               <option value="multi-page">Multi-Page Atomic (No Question Split)</option>
-              <option value="flow">Continuous Flow (Split Long Q&As)</option>
+              <option value="flow">Continuous Flow (Split Long Q&amp;As)</option>
             </select>
           </div>
 
           <div>
-            <label className="text-[11px] font-bold text-slate-600 uppercase block mb-2">
+            <label className="text-[11px] font-bold text-[#525252] uppercase block mb-2">
               A4 Columns ({ps.columns})
             </label>
             <div className="grid grid-cols-4 gap-1.5">
@@ -1696,10 +1670,10 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, columns: cols },
                     }))
                   }
-                  className={`py-2 rounded-xl border text-xs font-bold ${
+                  className={`py-2 rounded-xl border text-xs font-bold cursor-pointer ${
                     ps.columns === cols
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white border-slate-300 text-slate-700 hover:border-blue-400'
+                      ? 'bg-[#E31E24] text-white border-[#E31E24] shadow-xs'
+                      : 'bg-white border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
                   }`}
                 >
                   {cols} Col
@@ -1711,7 +1685,7 @@ export function EditorClient({
           <div className="space-y-2.5">
             <div className="flex justify-between text-xs">
               <span>Column Gap</span>
-              <span className="font-semibold">{ps.columnGapMm} mm</span>
+              <span className="font-bold">{ps.columnGapMm} mm</span>
             </div>
             <input
               type="range"
@@ -1725,12 +1699,12 @@ export function EditorClient({
                   pageSettings: { ...p.pageSettings, columnGapMm: Number(e.target.value) },
                 }))
               }
-              className="w-full accent-blue-600"
+              className="w-full accent-[#E31E24]"
             />
 
             <div className="flex justify-between text-xs">
               <span>Min Readable Font Size</span>
-              <span className="font-semibold">{ps.minFontSizePt ?? 7} pt</span>
+              <span className="font-bold">{ps.minFontSizePt ?? 7} pt</span>
             </div>
             <input
               type="range"
@@ -1744,11 +1718,11 @@ export function EditorClient({
                   pageSettings: { ...p.pageSettings, minFontSizePt: Number(e.target.value) },
                 }))
               }
-              className="w-full accent-blue-600"
+              className="w-full accent-[#E31E24]"
             />
 
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <label className="flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+              <label className="flex items-center justify-between p-2 border border-[#E5E5E5] rounded-lg bg-white">
                 <span>Q Gap</span>
                 <input
                   type="number"
@@ -1761,10 +1735,10 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, questionSpacingPx: Number(e.target.value) },
                     }))
                   }
-                  className="w-12 text-right font-semibold border border-slate-200 rounded px-1"
+                  className="w-12 text-right font-bold border border-[#D4D4D4] rounded px-1"
                 />
               </label>
-              <label className="flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+              <label className="flex items-center justify-between p-2 border border-[#E5E5E5] rounded-lg bg-white">
                 <span>Ans Gap</span>
                 <input
                   type="number"
@@ -1777,14 +1751,14 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, answerSpacingPx: Number(e.target.value) },
                     }))
                   }
-                  className="w-12 text-right font-semibold border border-slate-200 rounded px-1"
+                  className="w-12 text-right font-bold border border-[#D4D4D4] rounded px-1"
                 />
               </label>
             </div>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-slate-200">
-            <label className="text-[11px] font-bold text-slate-600 uppercase block">Page Margins (mm)</label>
+          <div className="space-y-2 pt-2 border-t border-[#E5E5E5]">
+            <label className="text-[11px] font-bold text-[#525252] uppercase block">Page Margins (mm)</label>
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
@@ -1794,7 +1768,7 @@ export function EditorClient({
                   ['Right', 'marginRightMm'],
                 ] as const
               ).map(([label, key]) => (
-                <label key={key} className="text-xs flex items-center justify-between p-2 border border-slate-200 rounded-lg bg-white">
+                <label key={key} className="text-xs flex items-center justify-between p-2 border border-[#E5E5E5] rounded-lg bg-white">
                   <span>{label}</span>
                   <input
                     type="number"
@@ -1807,16 +1781,16 @@ export function EditorClient({
                         pageSettings: { ...p.pageSettings, [key]: Number(e.target.value) },
                       }))
                     }
-                    className="w-12 text-right font-semibold border border-slate-200 rounded px-1"
+                    className="w-12 text-right font-bold border border-[#D4D4D4] rounded px-1"
                   />
                 </label>
               ))}
             </div>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-slate-200 text-xs">
-            <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200">
-              <span className="font-medium text-slate-700">Max Short Qs / Column</span>
+          <div className="space-y-2 pt-2 border-t border-[#E5E5E5] text-xs">
+            <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-[#E5E5E5]">
+              <span className="font-semibold text-[#111111]">Max Short Qs / Column</span>
               <select
                 value={ps.maxQuestionsPerColumn ?? 2}
                 onChange={(e) =>
@@ -1825,7 +1799,7 @@ export function EditorClient({
                     pageSettings: { ...p.pageSettings, maxQuestionsPerColumn: Number(e.target.value) as 1 | 2 },
                   }))
                 }
-                className="border border-slate-200 rounded px-2 py-0.5 font-semibold"
+                className="border border-[#D4D4D4] rounded px-2 py-0.5 font-bold"
               >
                 <option value={1}>1 Q / Col</option>
                 <option value={2}>Max 2 / Col</option>
@@ -1843,8 +1817,8 @@ export function EditorClient({
                 ['Snap Position to Grid', 'snapToGrid'],
               ] as const
             ).map(([label, key]) => (
-              <label key={key} className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200">
-                <span className="font-medium text-slate-700">{label}</span>
+              <label key={key} className="flex items-center justify-between p-2 rounded-lg bg-white border border-[#E5E5E5]">
+                <span className="font-medium text-[#111111]">{label}</span>
                 <input
                   type="checkbox"
                   checked={Boolean(ps[key])}
@@ -1854,7 +1828,7 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, [key]: e.target.checked },
                     }))
                   }
-                  className="accent-blue-600"
+                  className="accent-[#E31E24]"
                 />
               </label>
             ))}
@@ -1868,7 +1842,7 @@ export function EditorClient({
                 textStyle: { ...DEFAULT_TEXT_STYLE },
               }))
             }
-            className="w-full py-2 text-xs font-semibold text-slate-600 border border-slate-300 rounded-xl hover:bg-slate-50"
+            className="w-full py-2 text-xs font-bold text-[#111111] border border-[#D4D4D4] rounded-xl hover:bg-[#F5F5F5] cursor-pointer"
           >
             Reset Layout
           </button>
@@ -1879,12 +1853,12 @@ export function EditorClient({
     // Export Tab
     return (
       <div className="p-3 space-y-4 overflow-y-auto h-full">
-        <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/50 space-y-2.5">
+        <div className="p-3 rounded-xl border border-[#E5E5E5] bg-[#FAFAFA] space-y-2.5">
           <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-blue-700" />
-            <span className="text-xs font-bold text-slate-900">Vector A4 PDF Export</span>
+            <FileText className="w-4 h-4 text-[#E31E24]" />
+            <span className="text-xs font-extrabold text-[#111111]">Vector A4 PDF Export</span>
           </div>
-          <p className="text-[11px] text-slate-600">
+          <p className="text-[11px] text-[#525252]">
             Generates genuine selectable-text PDF at exact 210 × 297 mm dimensions with embedded fonts.
           </p>
           <div className="grid grid-cols-2 gap-1.5">
@@ -1892,7 +1866,7 @@ export function EditorClient({
               type="button"
               disabled={Boolean(exportBusy)}
               onClick={() => handleExportPdf(false)}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" /> Download PDF
             </button>
@@ -1900,7 +1874,7 @@ export function EditorClient({
               type="button"
               disabled={Boolean(exportBusy)}
               onClick={() => handleExportPdf(true)}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-white border border-blue-300 hover:bg-blue-50 text-blue-700 text-xs font-semibold disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-xs font-bold disabled:opacity-50 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" /> Preview / Print
             </button>
@@ -1909,28 +1883,28 @@ export function EditorClient({
             type="button"
             disabled={Boolean(exportBusy)}
             onClick={handleSharePdf}
-            className="w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-50"
+            className="w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 rounded-lg bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] text-xs font-bold disabled:opacity-50 cursor-pointer"
           >
             <Share2 className="w-3.5 h-3.5" /> Share / Copy PDF Link
           </button>
           {lastPdfExport && (
-            <div className="text-[11px] bg-white border border-slate-200 rounded-lg p-2 space-y-1">
-              <div className="font-semibold text-emerald-700 flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" /> {lastPdfExport.fileName}
+            <div className="text-[11px] bg-white border border-[#111111] rounded-lg p-2 space-y-1">
+              <div className="font-bold text-[#111111] flex items-center gap-1">
+                <Check className="w-3.5 h-3.5 text-[#E31E24]" /> {lastPdfExport.fileName}
               </div>
-              <div className="text-slate-600">
+              <div className="text-[#525252]">
                 {lastPdfExport.pageCount} pages · Fonts: {lastPdfExport.uniqueFonts.slice(0, 3).join(', ') || 'Embedded'}
               </div>
             </div>
           )}
         </div>
 
-        <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-2.5">
+        <div className="p-3 rounded-xl border border-[#E5E5E5] bg-white space-y-2.5">
           <div className="flex items-center gap-2">
-            <FileImage className="w-4 h-4 text-blue-700" />
-            <span className="text-xs font-bold text-slate-900">Ultra-HD PNG Pages Export</span>
+            <FileImage className="w-4 h-4 text-[#E31E24]" />
+            <span className="text-xs font-extrabold text-[#111111]">Ultra-HD PNG Pages Export</span>
           </div>
-          <p className="text-[11px] text-slate-600">
+          <p className="text-[11px] text-[#525252]">
             Renders every A4 PDF page directly to lossless PNG (`Page_01.png`, `Page_02.png`, ...).
           </p>
           <div className="grid grid-cols-3 gap-1.5">
@@ -1938,10 +1912,10 @@ export function EditorClient({
               <button
                 key={d}
                 onClick={() => setExportDpi(d)}
-                className={`py-1.5 rounded-lg border text-xs font-bold ${
+                className={`py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
                   exportDpi === d
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                    ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                    : 'bg-[#FAFAFA] border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
                 }`}
               >
                 {d} DPI
@@ -1951,42 +1925,40 @@ export function EditorClient({
           <button
             disabled={Boolean(exportBusy)}
             onClick={handleExportPng}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50"
+            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#111111] hover:bg-[#262626] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" /> Render PNG Pages ({exportDpi} DPI)
           </button>
 
           {lastPngExport && (
             <div className="space-y-1.5 pt-1">
-              {lastPngExport.bundleZipDownloadUrl && (
-                <a
-                  href={lastPngExport.bundleZipDownloadUrl}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
-                >
-                  <Download className="w-3.5 h-3.5" /> Complete PDF + PNG ZIP ({lastPngExport.pageCount}p)
-                </a>
-              )}
-              {lastPngExport.zipDownloadUrl && (
-                <a
-                  href={lastPngExport.zipDownloadUrl}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold hover:bg-blue-100"
-                >
-                  <Download className="w-3.5 h-3.5" /> Download All ({lastPngExport.pageCount} PNGs ZIP)
-                </a>
-              )}
+              <button
+                type="button"
+                onClick={() => triggerClientDownload(lastPngExport.bundleZipBlob, lastPngExport.bundleZipFileName)}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[#E31E24] text-white text-xs font-bold hover:bg-[#C8191E] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Complete PDF + PNG ZIP ({lastPngExport.pageCount}p)
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerClientDownload(lastPngExport.pngZipBlob, lastPngExport.pngZipFileName)}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[#FEF2F2] text-[#E31E24] border border-[#FECACA] text-xs font-bold hover:bg-[#FEE2E2] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Download All ({lastPngExport.pageCount} PNGs ZIP)
+              </button>
               <div className="max-h-40 overflow-y-auto space-y-1">
                 {lastPngExport.pages.map((pg) => (
-                  <a
+                  <button
+                    type="button"
                     key={pg.pageNumber}
-                    href={pg.downloadUrl}
-                    download={pg.fileName}
-                    className="flex items-center justify-between text-[11px] px-2 py-1 rounded bg-slate-50 hover:bg-blue-50 border border-slate-200"
+                    onClick={() => triggerClientDownload(pg.blob, pg.fileName)}
+                    className="w-full flex items-center justify-between text-[11px] px-2 py-1 rounded bg-[#FAFAFA] hover:bg-[#FEF2F2] border border-[#E5E5E5] cursor-pointer"
                   >
-                    <span className="font-semibold">{pg.fileName}</span>
-                    <span className="text-slate-500">
+                    <span className="font-bold text-[#111111]">{pg.fileName}</span>
+                    <span className="text-[#525252]">
                       {pg.widthPx}×{pg.heightPx}px
                     </span>
-                  </a>
+                  </button>
                 ))}
               </div>
             </div>
@@ -2001,104 +1973,114 @@ export function EditorClient({
     : layout.pages.filter((p) => p.pageNumber === activePageNum);
 
   return (
-    <div className="h-dvh flex flex-col bg-slate-100 overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[#EBEBEB] text-[#111111] overflow-hidden">
       {/* Top Studio Bar */}
-      <header className="h-14 bg-blue-700 text-white px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 shadow-sm">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <Link
-            href="/"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-blue-600 transition-colors shrink-0"
-            title="Back to Apna Micro Dashboard"
-            aria-label="Back to Apna Micro Dashboard"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
-          <div className="min-w-0 flex-1">
-            <input
-              aria-label="Project title"
-              value={project.title}
-              onChange={(e) => commitProject((p) => ({ ...p, title: e.target.value }))}
-              className="bg-transparent text-sm font-bold text-white focus:bg-blue-800/60 rounded px-1.5 py-0.5 outline-none w-full max-w-[140px] sm:max-w-[260px] truncate"
-            />
-            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-blue-100 px-1.5 whitespace-nowrap overflow-hidden text-ellipsis">
-              <span className="hidden xs:inline">Apna Micro ·</span>
-              <span>A4 · {project.pageSettings.columns} Col</span>
-              <span>·</span>
-              <span>{layout.totalPages}p</span>
-              <span>·</span>
-              <span>{entries.length} Qs</span>
+      <header className="bg-white border-b border-[#E5E5E5] shrink-0 shadow-xs">
+        <div className="h-1 w-full bg-[#E31E24]" aria-hidden="true" />
+        <div className="h-14 px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            <Link
+              href="/"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5E5] hover:border-[#111111] text-[#111111] transition-colors shrink-0"
+              title="Back to Apna Micro Dashboard"
+              aria-label="Back to Apna Micro Dashboard"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div className="hidden sm:flex shrink-0">
+              <BrandMark variant="symbol" compact />
+            </div>
+            <div className="min-w-0 flex-1">
+              <input
+                aria-label="Project title"
+                value={project.title}
+                onChange={(e) => commitProject((p) => ({ ...p, title: e.target.value }))}
+                className="bg-transparent text-sm font-extrabold text-[#111111] focus:bg-[#FAFAFA] border border-transparent focus:border-[#E31E24] rounded px-1.5 py-0.5 outline-none w-full max-w-[130px] sm:max-w-[260px] truncate"
+              />
+              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-[#525252] px-1.5 whitespace-nowrap overflow-hidden text-ellipsis">
+                <span className="hidden xs:inline font-bold text-[#E31E24]">Apna Micro ·</span>
+                <span>A4 · {project.pageSettings.columns} Col</span>
+                <span>·</span>
+                <span>{layout.totalPages}p</span>
+                <span>·</span>
+                <span>{entries.length} Qs</span>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={historyIdx <= 0}
-            title="Undo"
-            aria-label="Undo"
-            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-blue-600 disabled:opacity-40"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={historyIdx >= history.length - 1}
-            title="Redo"
-            aria-label="Redo"
-            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-blue-600 disabled:opacity-40"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => saveProjectToServer()}
-            disabled={saving}
-            aria-label="Save project"
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[36px] rounded-lg bg-white/15 hover:bg-white/25 text-xs font-semibold"
-          >
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">
-              {autoSaveActive ? 'Auto-saving...' : dirty ? 'Save*' : 'Saved'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSharePdf}
-            title="Share PDF"
-            aria-label="Share PDF"
-            className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-blue-600"
-          >
-            <Share2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            disabled={Boolean(exportBusy)}
-            onClick={() => handleExportPdf(false)}
-            aria-label="Export PDF"
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[36px] rounded-lg bg-white text-blue-700 hover:bg-blue-50 text-xs font-bold shadow-sm"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Export PDF</span>
-          </button>
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={historyIdx <= 0}
+              title="Undo"
+              aria-label="Undo"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#E5E5E5] bg-white hover:border-[#111111] text-[#111111] disabled:opacity-40 cursor-pointer"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={historyIdx >= history.length - 1}
+              title="Redo"
+              aria-label="Redo"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#E5E5E5] bg-white hover:border-[#111111] text-[#111111] disabled:opacity-40 cursor-pointer"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => saveProjectToServer()}
+              disabled={saving}
+              aria-label="Save project"
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[36px] rounded-xl text-xs font-bold cursor-pointer ${
+                dirty
+                  ? 'bg-[#111111] hover:bg-[#262626] text-white'
+                  : 'bg-[#F5F5F5] border border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
+              }`}
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E31E24]" /> : <Save className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">
+                {autoSaveActive ? 'Auto-saving...' : dirty ? 'Save*' : 'Saved'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              title="Share PDF"
+              aria-label="Share PDF"
+              className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5E5] bg-white hover:border-[#111111] text-[#111111] cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(exportBusy)}
+              onClick={() => handleExportPdf(false)}
+              aria-label="Export PDF"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 min-h-[36px] rounded-xl bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export PDF</span>
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Status / Error Banner */}
       {(statusMsg || errorMsg || exportBusy) && (
         <div
-          className={`px-4 py-1.5 text-xs font-medium flex items-center justify-between shrink-0 ${
+          className={`px-4 py-1.5 text-xs font-bold flex items-center justify-between shrink-0 ${
             errorMsg
-              ? 'bg-red-50 text-red-700 border-b border-red-200'
+              ? 'bg-[#FEF2F2] text-[#E31E24] border-b border-[#FECACA]'
               : exportBusy
-                ? 'bg-blue-50 text-blue-800 border-b border-blue-200'
-                : 'bg-emerald-50 text-emerald-800 border-b border-emerald-200'
+                ? 'bg-[#111111] text-white border-b border-[#111111]'
+                : 'bg-white text-[#111111] border-b border-[#111111]'
           }`}
         >
           <span className="flex items-center gap-2">
-            {exportBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {exportBusy && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E31E24]" />}
             {errorMsg || exportBusy || statusMsg}
           </span>
           <button
@@ -2106,6 +2088,8 @@ export function EditorClient({
               setStatusMsg(null);
               setErrorMsg(null);
             }}
+            aria-label="Close status message"
+            className="cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -2115,8 +2099,8 @@ export function EditorClient({
       {/* Main 3-Pane Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* LEFT PANEL (Desktop) */}
-        <aside className="hidden lg:flex w-80 xl:w-96 flex-col bg-white border-r border-slate-200 shrink-0">
-          <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold">
+        <aside className="hidden lg:flex w-80 xl:w-96 flex-col bg-white border-r border-[#E5E5E5] shrink-0">
+          <div className="grid grid-cols-4 border-b border-[#E5E5E5] bg-[#FAFAFA] text-[11px] font-bold">
             {(
               [
                 ['qa', 'Q&A'],
@@ -2128,10 +2112,10 @@ export function EditorClient({
               <button
                 key={id}
                 onClick={() => setLeftTab(id)}
-                className={`py-2.5 border-b-2 transition-colors ${
+                className={`py-2.5 border-b-2 transition-colors cursor-pointer ${
                   leftTab === id
-                    ? 'border-blue-600 text-blue-700 bg-white'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                    ? 'border-[#E31E24] text-[#E31E24] bg-white'
+                    : 'border-transparent text-[#525252] hover:text-[#111111]'
                 }`}
               >
                 {label}
@@ -2142,34 +2126,34 @@ export function EditorClient({
         </aside>
 
         {/* CENTER LIVE A4 PREVIEW */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-200/70">
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#EBEBEB]">
           {/* Canvas Toolbar */}
-          <div className="bg-white border-b border-slate-200 px-2 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+          <div className="bg-white border-b border-[#E5E5E5] px-2 sm:px-3 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
             <div className="flex items-center gap-1 sm:gap-1.5 text-xs">
               <button
                 type="button"
                 disabled={activePageNum <= 1}
                 onClick={() => setActivePageNum((p) => Math.max(1, p - 1))}
-                className="px-2 min-h-[32px] rounded border border-slate-200 bg-slate-50 disabled:opacity-40 font-semibold"
+                className="px-2 min-h-[32px] rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] disabled:opacity-40 font-bold cursor-pointer"
               >
                 Prev
               </button>
-              <span className="font-semibold text-slate-700 px-1 whitespace-nowrap">
+              <span className="font-bold text-[#111111] px-1 whitespace-nowrap">
                 {activePageNum}/{layout.totalPages}
               </span>
               <button
                 type="button"
                 disabled={activePageNum >= layout.totalPages}
                 onClick={() => setActivePageNum((p) => Math.min(layout.totalPages, p + 1))}
-                className="px-2 min-h-[32px] rounded border border-slate-200 bg-slate-50 disabled:opacity-40 font-semibold"
+                className="px-2 min-h-[32px] rounded-lg border border-[#D4D4D4] bg-white hover:border-[#111111] disabled:opacity-40 font-bold cursor-pointer"
               >
                 Next
               </button>
               <button
                 type="button"
                 onClick={() => setShowAllPages((v) => !v)}
-                className={`px-2 min-h-[32px] rounded border text-[11px] font-semibold whitespace-nowrap ${
-                  showAllPages ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-200 text-slate-700'
+                className={`px-2 min-h-[32px] rounded-lg border text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                  showAllPages ? 'bg-[#E31E24] text-white border-[#E31E24]' : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 {showAllPages ? 'Single' : 'All'}
@@ -2187,10 +2171,10 @@ export function EditorClient({
                     pageSettings: { ...p.pageSettings, showGrid: !p.pageSettings.showGrid },
                   }))
                 }
-                className={`inline-flex items-center justify-center w-8 h-8 rounded border ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border cursor-pointer ${
                   project.pageSettings.showGrid
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white border-slate-200 text-slate-600'
+                    ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                    : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 <Grid3X3 className="w-3.5 h-3.5" />
@@ -2205,10 +2189,10 @@ export function EditorClient({
                     pageSettings: { ...p.pageSettings, snapToGrid: !p.pageSettings.snapToGrid },
                   }))
                 }
-                className={`inline-flex items-center justify-center w-8 h-8 rounded border ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border cursor-pointer ${
                   project.pageSettings.snapToGrid
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white border-slate-200 text-slate-600'
+                    ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                    : 'bg-white border-[#D4D4D4] text-[#111111]'
                 }`}
               >
                 <Magnet className="w-3.5 h-3.5" />
@@ -2218,7 +2202,7 @@ export function EditorClient({
                 title="Zoom Out"
                 aria-label="Zoom out"
                 onClick={() => stepZoom(-0.15)}
-                className="inline-flex items-center justify-center w-8 h-8 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#D4D4D4] bg-white text-[#111111] hover:border-[#111111] cursor-pointer"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -2229,7 +2213,7 @@ export function EditorClient({
                   const v = e.target.value;
                   setZoomPreset(v === 'fit-width' || v === 'fit-page' ? v : (Number(v) as ZoomPreset));
                 }}
-                className="text-xs px-1.5 sm:px-2 h-8 border border-slate-300 rounded-lg bg-white font-semibold max-w-[92px] sm:max-w-none"
+                className="text-xs px-1.5 sm:px-2 h-8 border border-[#D4D4D4] rounded-lg bg-white text-[#111111] font-bold max-w-[92px] sm:max-w-none"
               >
                 <option value="fit-width">Fit Width</option>
                 <option value="fit-page">Fit Page</option>
@@ -2247,7 +2231,7 @@ export function EditorClient({
                 title="Zoom In"
                 aria-label="Zoom in"
                 onClick={() => stepZoom(0.15)}
-                className="inline-flex items-center justify-center w-8 h-8 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#D4D4D4] bg-white text-[#111111] hover:border-[#111111] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -2256,8 +2240,8 @@ export function EditorClient({
 
           {/* Strict Capacity / Overflow Notification Bar */}
           {(layout.hiddenEntries.length > 0 || layout.overflowWarnings.length > 0) && (
-            <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <span className="font-semibold">
+            <div className="px-3 py-2 bg-[#FEF2F2] border-b border-[#FECACA] text-xs text-[#111111] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <span className="font-bold text-[#E31E24]">
                 {layout.hiddenEntries.length > 0
                   ? layout.capacitySummary
                   : `${layout.overflowWarnings.length} question(s) exceed column height — consider Space-Aware AI shortening or Multi-Page mode.`}
@@ -2271,7 +2255,7 @@ export function EditorClient({
                         pageSettings: { ...p.pageSettings, showHiddenQuestions: true },
                       }))
                     }
-                    className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold"
+                    className="px-2.5 py-1 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-[11px] font-bold cursor-pointer"
                   >
                     Display Hidden ({layout.hiddenEntries.length})
                   </button>
@@ -2283,7 +2267,7 @@ export function EditorClient({
                       pageSettings: { ...p.pageSettings, layoutMode: 'multi-page' },
                     }))
                   }
-                  className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold"
+                  className="px-2.5 py-1 rounded-lg bg-white border border-[#111111] hover:bg-[#F5F5F5] text-[#111111] text-[11px] font-bold cursor-pointer"
                 >
                   Use Multi-Page Mode
                 </button>
@@ -2297,7 +2281,7 @@ export function EditorClient({
             className="flex-1 overflow-auto p-2 sm:p-6 flex flex-col gap-6"
           >
             {visiblePages.map((pg) => (
-              <div key={pg.pageNumber} className="mx-auto shrink-0">
+              <div key={pg.pageNumber} className="mx-auto shrink-0 shadow-sm">
                 <A4PagePreview
                   project={project}
                   layout={layout}
@@ -2322,8 +2306,8 @@ export function EditorClient({
         </main>
 
         {/* RIGHT PANEL (Desktop) */}
-        <aside className="hidden lg:flex w-80 flex-col bg-white border-l border-slate-200 shrink-0">
-          <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold">
+        <aside className="hidden lg:flex w-80 flex-col bg-white border-l border-[#E5E5E5] shrink-0">
+          <div className="grid grid-cols-4 border-b border-[#E5E5E5] bg-[#FAFAFA] text-[11px] font-bold">
             {(
               [
                 ['typography', 'Text'],
@@ -2335,10 +2319,10 @@ export function EditorClient({
               <button
                 key={id}
                 onClick={() => setRightTab(id)}
-                className={`py-2.5 border-b-2 transition-colors ${
+                className={`py-2.5 border-b-2 transition-colors cursor-pointer ${
                   rightTab === id
-                    ? 'border-blue-600 text-blue-700 bg-white'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                    ? 'border-[#E31E24] text-[#E31E24] bg-white'
+                    : 'border-transparent text-[#525252] hover:text-[#111111]'
                 }`}
               >
                 {label}
@@ -2350,14 +2334,14 @@ export function EditorClient({
       </div>
 
       {/* MOBILE BOTTOM DOCK & SHEET (< 1024px) */}
-      <div className="lg:hidden bg-white border-t border-slate-200 shrink-0 pb-[env(safe-area-inset-bottom)]">
+      <div className="lg:hidden bg-white border-t border-[#E5E5E5] shrink-0 pb-[env(safe-area-inset-bottom)]">
         {mobileSheet !== 'none' && (
           <div
             className={`${
               mobileSheetTall ? 'h-[78dvh]' : 'h-[54dvh]'
-            } border-b border-slate-200 flex flex-col bg-white transition-[height] duration-150`}
+            } border-b border-[#E5E5E5] flex flex-col bg-white transition-[height] duration-150`}
           >
-            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-2.5 py-2 bg-[#FAFAFA] border-b border-[#E5E5E5] flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1 overflow-x-auto min-w-0">
                 {mobileSheet === 'qa' ? (
                   (
@@ -2372,8 +2356,8 @@ export function EditorClient({
                       type="button"
                       key={id}
                       onClick={() => setLeftTab(id)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
-                        leftTab === id ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-700'
+                      className={`px-1.5 sm:px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        leftTab === id ? 'bg-[#E31E24] text-white' : 'bg-white border border-[#D4D4D4] text-[#111111]'
                       }`}
                     >
                       {label}
@@ -2390,22 +2374,22 @@ export function EditorClient({
                       type="button"
                       key={id}
                       onClick={() => setRightTab(id)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
-                        rightTab === id ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-700'
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                        rightTab === id ? 'bg-[#E31E24] text-white' : 'bg-white border border-[#D4D4D4] text-[#111111]'
                       }`}
                     >
                       {label}
                     </button>
                   ))
                 ) : (
-                  <span className="text-xs font-bold uppercase text-slate-700">{mobileSheet}</span>
+                  <span className="text-xs font-extrabold uppercase text-[#111111] px-1">{mobileSheet}</span>
                 )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setMobileSheetTall((v) => !v)}
-                  className="px-2 py-1 rounded-md border border-slate-200 bg-white text-[10px] font-semibold text-slate-700"
+                  className="px-2 py-1 rounded-md border border-[#D4D4D4] bg-white text-[10px] font-bold text-[#111111] cursor-pointer"
                 >
                   {mobileSheetTall ? 'Compact' : 'Expand'}
                 </button>
@@ -2413,7 +2397,7 @@ export function EditorClient({
                   type="button"
                   onClick={() => setMobileSheet('none')}
                   aria-label="Close panel"
-                  className="p-1.5 text-slate-600 hover:text-slate-900"
+                  className="p-1.5 text-[#525252] hover:text-[#E31E24] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2427,14 +2411,14 @@ export function EditorClient({
             </div>
           </div>
         )}
-        <div className="grid grid-cols-4 text-[11px] font-semibold text-slate-700">
+        <div className="grid grid-cols-4 text-[11px] font-bold text-[#111111]">
           <button
             type="button"
             onClick={() => {
               setMobileSheet(mobileSheet === 'qa' ? 'none' : 'qa');
             }}
-            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 ${
-              mobileSheet === 'qa' ? 'text-blue-700 bg-blue-50' : ''
+            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              mobileSheet === 'qa' ? 'text-[#E31E24] bg-[#FEF2F2] border-t-2 border-[#E31E24]' : ''
             }`}
           >
             <FilePlus2 className="w-4 h-4" /> Q&amp;A / Pages
@@ -2445,8 +2429,8 @@ export function EditorClient({
               if (rightTab !== 'typography' && rightTab !== 'position') setRightTab('typography');
               setMobileSheet(mobileSheet === 'style' ? 'none' : 'style');
             }}
-            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 ${
-              mobileSheet === 'style' ? 'text-blue-700 bg-blue-50' : ''
+            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              mobileSheet === 'style' ? 'text-[#E31E24] bg-[#FEF2F2] border-t-2 border-[#E31E24]' : ''
             }`}
           >
             <Type className="w-4 h-4" /> Text ({project.textStyle.fontSize})
@@ -2457,8 +2441,8 @@ export function EditorClient({
               setRightTab('layout');
               setMobileSheet(mobileSheet === 'layout' ? 'none' : 'layout');
             }}
-            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 ${
-              mobileSheet === 'layout' ? 'text-blue-700 bg-blue-50' : ''
+            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              mobileSheet === 'layout' ? 'text-[#E31E24] bg-[#FEF2F2] border-t-2 border-[#E31E24]' : ''
             }`}
           >
             <Columns className="w-4 h-4" /> {project.pageSettings.columns} Col
@@ -2469,8 +2453,8 @@ export function EditorClient({
               setRightTab('export');
               setMobileSheet(mobileSheet === 'export' ? 'none' : 'export');
             }}
-            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 ${
-              mobileSheet === 'export' ? 'text-blue-700 bg-blue-50' : ''
+            className={`min-h-[52px] py-2 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              mobileSheet === 'export' ? 'text-[#E31E24] bg-[#FEF2F2] border-t-2 border-[#E31E24]' : ''
             }`}
           >
             <Download className="w-4 h-4" /> Export
@@ -2480,23 +2464,23 @@ export function EditorClient({
 
       {/* AI Combine Multiple Answers Modal */}
       {combineEntryId && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-xl">
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E5E5] rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-xl">
+            <div className="p-4 border-b border-[#E5E5E5] flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Combine Multiple Answers (Mode C)</h3>
-                <p className="text-xs text-slate-500">
-                  Paste 2 to 4 answers for this question. Common & unique details are merged without repetition.
+                <h3 className="text-sm font-extrabold text-[#111111]">Combine Multiple Answers (Mode C)</h3>
+                <p className="text-xs text-[#525252]">
+                  Paste 2 to 4 answers for this question. Common &amp; unique details are merged without repetition.
                 </p>
               </div>
-              <button onClick={() => setCombineEntryId(null)} className="p-1 text-slate-500">
+              <button onClick={() => setCombineEntryId(null)} className="p-1 text-[#525252] hover:text-[#E31E24] cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-4 overflow-y-auto space-y-3">
               {combineInputs.map((val, idx) => (
                 <div key={idx}>
-                  <label className="text-xs font-semibold text-slate-700">Answer Source {idx + 1}</label>
+                  <label className="text-xs font-bold text-[#111111]">Answer Source {idx + 1}</label>
                   <textarea
                     rows={3}
                     value={val}
@@ -2504,22 +2488,22 @@ export function EditorClient({
                       setCombineInputs((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
                     }
                     placeholder={`Paste answer ${idx + 1}...`}
-                    className="w-full mt-1 p-2 text-xs border border-slate-300 rounded-lg"
+                    className="w-full mt-1 p-2 text-xs border border-[#D4D4D4] rounded-lg bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
                   />
                 </div>
               ))}
             </div>
-            <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+            <div className="p-4 border-t border-[#E5E5E5] flex justify-end gap-2">
               <button
                 onClick={() => setCombineEntryId(null)}
-                className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg"
+                className="px-3 py-1.5 text-xs font-bold border border-[#D4D4D4] rounded-lg text-[#111111] hover:bg-[#F5F5F5] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 disabled={Boolean(aiBusyId)}
                 onClick={handleAiCombineSubmit}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold bg-[#E31E24] text-white rounded-lg hover:bg-[#C8191E] disabled:opacity-50 cursor-pointer"
               >
                 {aiBusyId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
                 Synthesize One Answer
@@ -2531,15 +2515,18 @@ export function EditorClient({
 
       {/* PDF Preview Modal */}
       {pdfModalUrl && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-white rounded-2xl w-full max-w-4xl h-[92dvh] sm:h-[88dvh] flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-              <span className="text-sm font-bold text-slate-900">Apna Micro · A4 PDF Preview</span>
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white border border-[#E5E5E5] rounded-2xl w-full max-w-4xl h-[92dvh] sm:h-[88dvh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 bg-[#FAFAFA]">
+              <span className="text-sm font-extrabold text-[#111111] flex items-center gap-2">
+                <BrandMark variant="symbol" compact />
+                Apna Micro · A4 PDF Preview
+              </span>
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <a
-                  href={lastPdfExport?.downloadUrl || pdfModalUrl}
+                  href={lastPdfExport?.objectUrl || pdfModalUrl}
                   download={lastPdfExport?.fileName || 'ApnaMicro.pdf'}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold"
                 >
                   <Download className="w-3.5 h-3.5" /> Download
                 </a>
@@ -2547,7 +2534,7 @@ export function EditorClient({
                   href={pdfModalUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D4D4D4] bg-white text-[#111111] text-xs font-bold hover:border-[#111111]"
                 >
                   <ExternalLink className="w-3.5 h-3.5" /> Open Tab
                 </a>
@@ -2555,7 +2542,7 @@ export function EditorClient({
                   type="button"
                   onClick={() => setPdfModalUrl(null)}
                   aria-label="Close PDF preview"
-                  className="p-1.5 text-slate-600 hover:text-slate-900"
+                  className="p-1.5 text-[#525252] hover:text-[#E31E24] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>

@@ -1,14 +1,16 @@
 import type { Metadata } from 'next';
 
 export const SITE_NAME = 'Apna Micro';
-export const SITE_TAGLINE = 'Bade Answers, Chhote Notes. Apna Micro!';
+export const SITE_TAGLINE = 'Micro Notes Maker for Students';
 export const SITE_DESCRIPTION =
   'Apna Micro is an AI-powered micro notes maker that transforms questions, answers and study materials into compact, organized, print-ready A4 PDF notes.';
 export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://apnamicro.web.app').replace(/\/+$/, '');
 
 export function canonicalUrl(pathname: string): string {
-  const cleanPath = pathname === '/' ? '' : pathname.startsWith('/') ? pathname : `/${pathname}`;
-  return `${SITE_URL}${cleanPath}`;
+  if (pathname === '/' || pathname === '') return `${SITE_URL}/`;
+  const normalized = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  const withSlash = normalized.endsWith('/') ? normalized : `${normalized}/`;
+  return `${SITE_URL}${withSlash}`;
 }
 
 export function buildPublicMetadata({

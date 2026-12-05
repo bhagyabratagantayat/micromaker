@@ -1,13 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   BookOpen,
   Check,
   ClipboardList,
   Copy,
+  Database,
   Download,
   ExternalLink,
   FileImage,
@@ -16,57 +18,98 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Info,
+  KeyRound,
   Layers,
   LayoutTemplate,
   Loader2,
+  LogIn,
+  LogOut,
   Mail,
   Menu,
   Pencil,
   Plus,
   RotateCcw,
   Settings as SettingsIcon,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
+  User as UserIcon,
+  UserPlus,
   Wand2,
   X,
 } from 'lucide-react';
+import { AuthPanel } from '@/components/AuthPanel';
 import { BrandMark } from '@/components/BrandMark';
-import { AppSettings, ExportRecord, FontFamilyId, Project, TemplateConfig } from '@/types/micro-notes';
-
-interface DashboardClientProps {
-  initialProjects: Project[];
-  initialTemplates: TemplateConfig[];
-  initialExports: ExportRecord[];
-  initialSettings: AppSettings;
-}
+import { AmEmptyState, AmStatusBanner, AM_CLASSES } from '@/components/ui/DesignSystem';
+import {
+  combineAnswersClient,
+  convertAnswerClient,
+  generateClientAiAnswer,
+  testClientAiConnection,
+} from '@/lib/client/aiEngine';
+import { generateClientVectorPdf } from '@/lib/client/pdfGenerator';
+import { importImagesOcrInBrowser, importPdfInBrowser } from '@/lib/client/pdfImporter';
+import { generateClientPngsAndZip } from '@/lib/client/pngGenerator';
+import { BUILTIN_TEMPLATES, DEFAULT_APP_SETTINGS } from '@/lib/defaults';
+import {
+  AuthUserSummary,
+  completeGoogleRedirectSignIn,
+  signOutUser,
+  subscribeToAuth,
+} from '@/lib/firebase/auth';
+import {
+  createWorkspaceProject,
+  deleteWorkspaceProject,
+  duplicateWorkspaceProject,
+  exportWorkspaceBackupJson,
+  importWorkspaceBackupJson,
+  listProjectsPaginated,
+  loadProjectWorkspace,
+  loadUserSettings,
+  loadUserTemplates,
+  persistUserSettings,
+  saveWorkspaceProject,
+} from '@/lib/firebase/firestoreRepo';
+import { parsedItemsToEntries, parsePastedQuestionsOrQA } from '@/lib/import/parser';
+import {
+  clearByokSecrets,
+  getByokSecrets,
+  hasAnyByokKey,
+  saveByokSecrets,
+} from '@/lib/storage/indexedDbRepo';
+import { AppSettings, FontFamilyId, Project, TemplateConfig } from '@/types/micro-notes';
 
 type NavSection = 'dashboard' | 'projects' | 'ai-studio' | 'pdfs' | 'pngs' | 'templates' | 'settings';
 
-export function DashboardClient({
-  initialProjects,
-  initialTemplates,
-  initialExports,
-  initialSettings,
-}: DashboardClientProps) {
+function triggerDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+export function DashboardClient() {
   const router = useRouter();
   const [nav, setNav] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  React.useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMobileMenuOpen(false);
-        setModalMode(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<AuthUserSummary | null>(null);
+  const [dataSource, setDataSource] = useState<'firestore' | 'local'>('local');
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
-  const [projects, setProjects] = useState<Project[]>(initialProjects);
-  const [exportsList] = useState<ExportRecord[]>(initialExports);
-  const [settings, setSettings] = useState<AppSettings>(initialSettings);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [nextCursor, setNextCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreProjects, setHasMoreProjects] = useState(false);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+
+  const [templates, setTemplates] = useState<TemplateConfig[]>(BUILTIN_TEMPLATES);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [hasByok, setHasByok] = useState(false);
 
   // Modals / Drawers
   const [modalMode, setModalMode] = useState<null | 'create' | 'paste-q' | 'paste-a' | 'pdf' | 'images'>(null);
@@ -74,12 +117,14 @@ export function DashboardClient({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Create / Paste form state
+  // Create / Paste / Import form state
   const [newTitle, setNewTitle] = useState('');
   const [newSubject, setNewSubject] = useState('');
   const [newTemplateId, setNewTemplateId] = useState('compact-4col');
   const [pastedText, setPastedText] = useState('');
   const [defaultMarks, setDefaultMarks] = useState(8);
+  const [enableScannedOcr, setEnableScannedOcr] = useState(true);
+  const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
 
   // Standalone AI Studio state
   const [aiTab, setAiTab] = useState<'generate' | 'convert' | 'combine'>('generate');
@@ -94,11 +139,11 @@ export function DashboardClient({
   } | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
 
-  // Settings secrets input (write-only to server)
+  // BYOK Settings inputs (localStorage only — NEVER stored in Firestore)
   const [geminiKey, setGeminiKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
   const [anthropicKey, setAnthropicKey] = useState('');
-  const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
+  const [ollamaUrl, setOllamaUrl] = useState('');
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingAi, setTestingAi] = useState(false);
 
@@ -106,22 +151,84 @@ export function DashboardClient({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
+  // Quick Export Hub state
+  const [quickExportDpi, setQuickExportDpi] = useState<150 | 300 | 600>(300);
+  const [quickExportBusyId, setQuickExportBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setModalMode(null);
+        setAuthModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    completeGoogleRedirectSignIn().catch(() => undefined);
+    const unsub = subscribeToAuth((u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const refreshWorkspace = useCallback(async (uid: string | null) => {
+    setLoadingProjects(true);
+    try {
+      const [projPage, tpls, prefs] = await Promise.all([
+        listProjectsPaginated(uid, 12, null),
+        loadUserTemplates(),
+        loadUserSettings(uid),
+      ]);
+      setProjects(projPage.projects);
+      setNextCursor(projPage.nextCursor);
+      setHasMoreProjects(projPage.hasMore);
+      setDataSource(projPage.source);
+      setSyncWarning(projPage.warning || null);
+      setTemplates(tpls);
+      setSettings(prefs);
+      setHasByok(hasAnyByokKey());
+      setOllamaUrl(getByokSecrets().ollamaBaseUrl || '');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to load workspace');
+    } finally {
+      setLoadingProjects(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    void refreshWorkspace(user?.uid ?? null);
+  }, [authReady, user, refreshWorkspace]);
+
+  const handleLoadMoreProjects = async () => {
+    if (!hasMoreProjects || !nextCursor || !user) return;
+    setLoadingProjects(true);
+    try {
+      const page = await listProjectsPaginated(user.uid, 12, nextCursor);
+      setProjects((prev) => [...prev, ...page.projects]);
+      setNextCursor(page.nextCursor);
+      setHasMoreProjects(page.hasMore);
+    } finally {
+      setLoadingProjects(false);
+    }
+  };
+
   const handleCreateProject = async (templateOverride?: string) => {
     setBusyMsg('Creating project...');
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/projects', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: newTitle.trim() || 'Untitled Micro Notes',
-          subject: newSubject.trim(),
-          templateId: templateOverride || newTemplateId,
-        }),
+      const res = await createWorkspaceProject(user?.uid ?? null, {
+        title: newTitle.trim() || 'Untitled Micro Notes',
+        subject: newSubject.trim(),
+        templateId: templateOverride || newTemplateId,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create project');
-      router.push(`/editor/${data.project.id}`);
+      if (res.warning) setSyncWarning(res.warning);
+      router.push(`/editor/?id=${encodeURIComponent(res.project.id)}`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Creation failed');
       setBusyMsg(null);
@@ -129,18 +236,22 @@ export function DashboardClient({
   };
 
   const handleImportPdf = async (file: File) => {
-    setBusyMsg(`Processing "${file.name}" (extracting text & running OCR if scanned)...`);
+    setBusyMsg(`Processing "${file.name}" inside your browser...`);
     setErrorMsg(null);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('title', newTitle.trim() || file.name.replace(/\.pdf$/i, ''));
-      fd.append('templateId', newTemplateId);
-      fd.append('ocrLang', ocrLang);
-      const res = await fetch('/api/import/pdf', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'PDF import failed');
-      router.push(`/editor/${data.project.id}`);
+      const outcome = await importPdfInBrowser(file, {
+        ocrLang,
+        enableOcrForScanned: enableScannedOcr,
+        onProgress: (m) => setBusyMsg(m),
+      });
+      const created = await createWorkspaceProject(user?.uid ?? null, {
+        title: newTitle.trim() || file.name.replace(/\.pdf$/i, '') || 'Imported PDF Notes',
+        subject: outcome.subject,
+        templateId: newTemplateId,
+      });
+      const entries = parsedItemsToEntries(created.project.id, outcome.items, 0);
+      await saveWorkspaceProject(user?.uid ?? null, { ...created.project, entries });
+      router.push(`/editor/?id=${encodeURIComponent(created.project.id)}`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'PDF import failed');
       setBusyMsg(null);
@@ -148,18 +259,21 @@ export function DashboardClient({
   };
 
   const handleImportImages = async (files: FileList) => {
-    setBusyMsg(`Running OCR on ${files.length} image(s)...`);
+    setBusyMsg(`Running browser OCR on ${files.length} image(s)...`);
     setErrorMsg(null);
     try {
-      const fd = new FormData();
-      Array.from(files).forEach((f) => fd.append('files', f));
-      fd.append('title', newTitle.trim() || 'Scanned Image Notes');
-      fd.append('templateId', newTemplateId);
-      fd.append('ocrLang', ocrLang);
-      const res = await fetch('/api/import/images', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Image OCR failed');
-      router.push(`/editor/${data.project.id}`);
+      const outcome = await importImagesOcrInBrowser(Array.from(files), {
+        ocrLang,
+        onProgress: (m) => setBusyMsg(m),
+      });
+      const created = await createWorkspaceProject(user?.uid ?? null, {
+        title: newTitle.trim() || 'Scanned Image Notes',
+        subject: outcome.subject,
+        templateId: newTemplateId,
+      });
+      const entries = parsedItemsToEntries(created.project.id, outcome.items, 0);
+      await saveWorkspaceProject(user?.uid ?? null, { ...created.project, entries });
+      router.push(`/editor/?id=${encodeURIComponent(created.project.id)}`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Image OCR failed');
       setBusyMsg(null);
@@ -174,35 +288,26 @@ export function DashboardClient({
     setBusyMsg('Parsing pasted content into structured Micro Notes...');
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/import/parse-text', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          rawText: pastedText,
-          mode,
-          defaultMarks,
-          title: newTitle.trim() || (mode === 'questions' ? 'Question Bank Notes' : 'Study Notes'),
-          templateId: newTemplateId,
-        }),
+      const items = parsePastedQuestionsOrQA(pastedText, defaultMarks, mode);
+      const created = await createWorkspaceProject(user?.uid ?? null, {
+        title: newTitle.trim() || (mode === 'questions' ? 'Question Bank Notes' : 'Study Notes'),
+        templateId: newTemplateId,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Import failed');
-      router.push(`/editor/${data.project.id}`);
+      const entries = parsedItemsToEntries(created.project.id, items, 0);
+      await saveWorkspaceProject(user?.uid ?? null, { ...created.project, entries });
+      router.push(`/editor/?id=${encodeURIComponent(created.project.id)}`);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to parse');
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to parse pasted text');
       setBusyMsg(null);
     }
   };
 
   const handleDuplicateProject = async (id: string) => {
-    const res = await fetch(`/api/projects/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'duplicate' }),
-    });
-    const data = await res.json();
-    if (res.ok && data.project) {
-      setProjects((prev) => [data.project, ...prev]);
+    const res = await duplicateWorkspaceProject(user?.uid ?? null, id);
+    if (res.project) {
+      setProjects((prev) => [res.project!, ...prev]);
+      setSuccessMsg('Project duplicated');
+      setTimeout(() => setSuccessMsg(null), 2500);
     }
   };
 
@@ -210,64 +315,27 @@ export function DashboardClient({
     if (typeof window !== 'undefined' && !window.confirm('Delete this project and all its Q&As?')) {
       return;
     }
-    const res = await fetch(`/api/projects/${id}`, { method: 'DELETE' });
-    if (res.ok) {
+    try {
+      await deleteWorkspaceProject(user?.uid ?? null, id);
       setProjects((prev) => prev.filter((p) => p.id !== id));
-      setSuccessMsg('Project deleted safely');
+      setSuccessMsg('Project deleted');
       setTimeout(() => setSuccessMsg(null), 2500);
-    }
-  };
-
-  const handleTestAiConnection = async () => {
-    setTestingAi(true);
-    setAiTestResult(null);
-    try {
-      const res = await fetch('/api/ai/test', { method: 'POST' });
-      const data = await res.json();
-      setAiTestResult({
-        ok: Boolean(data.ok),
-        message: data.message || data.error || 'Connection test completed.',
-      });
     } catch (e) {
-      setAiTestResult({
-        ok: false,
-        message: e instanceof Error ? e.message : 'Network error testing AI provider.',
-      });
-    } finally {
-      setTestingAi(false);
-    }
-  };
-
-  const handleRestoreDatabase = async (file: File) => {
-    setBusyMsg('Validating and restoring SQLite database backup...');
-    setErrorMsg(null);
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/database/backup', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Database restore failed');
-      setSuccessMsg(`Database restored (${data.projectsCount} projects). Reloading...`);
-      setTimeout(() => window.location.reload(), 900);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Restore failed');
-    } finally {
-      setBusyMsg(null);
+      setErrorMsg(e instanceof Error ? e.message : 'Delete failed');
     }
   };
 
   const handleRenameSubmit = async (id: string) => {
     if (!renameText.trim()) return;
-    const res = await fetch(`/api/projects/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: renameText.trim() }),
-    });
-    const data = await res.json();
-    if (res.ok && data.project) {
-      setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, title: data.project.title } : p)));
-      setRenamingId(null);
-    }
+    const loaded = await loadProjectWorkspace(user?.uid ?? null, id);
+    if (!loaded.project) return;
+    const saved = await saveWorkspaceProject(
+      user?.uid ?? null,
+      { ...loaded.project, title: renameText.trim() },
+      loaded.versions
+    );
+    setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, title: saved.project.title } : p)));
+    setRenamingId(null);
   };
 
   const runStandaloneAi = async () => {
@@ -275,32 +343,30 @@ export function DashboardClient({
     setErrorMsg(null);
     setAiPreview(null);
     try {
-      let res: Response;
-      if (aiTab === 'generate') {
-        res = await fetch('/api/ai/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ questionText: aiQuestion, marks: aiMarks, includeDiagramSuggestion: true }),
-        });
-      } else if (aiTab === 'convert') {
-        res = await fetch('/api/ai/convert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ questionText: aiQuestion, existingAnswer: aiSingleAnswer, marks: aiMarks }),
-        });
-      } else {
-        res = await fetch('/api/ai/combine', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ questionText: aiQuestion, answers: aiMultiAnswers, marks: aiMarks }),
-        });
-      }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI processing failed');
+      const res =
+        aiTab === 'generate'
+          ? await generateClientAiAnswer({
+              questionText: aiQuestion,
+              marks: aiMarks,
+              settings,
+            })
+          : aiTab === 'convert'
+            ? await convertAnswerClient({
+                questionText: aiQuestion,
+                existingAnswer: aiSingleAnswer,
+                marks: aiMarks,
+                settings,
+              })
+            : await combineAnswersClient({
+                questionText: aiQuestion,
+                answers: aiMultiAnswers,
+                marks: aiMarks,
+                settings,
+              });
       setAiPreview({
-        answerFormatted: data.answerFormatted,
-        provider: data.provider,
-        reviewNote: data.reviewNote,
+        answerFormatted: res.answerFormatted,
+        provider: res.provider,
+        reviewNote: res.reviewNote,
       });
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'AI error');
@@ -312,16 +378,14 @@ export function DashboardClient({
   const createProjectFromAiPreview = async () => {
     if (!aiPreview) return;
     setBusyMsg('Creating A4 Micro Notes project...');
-    const res = await fetch('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    try {
+      const res = await createWorkspaceProject(user?.uid ?? null, {
         title: aiQuestion.slice(0, 48) || 'AI Micro Notes',
         templateId: 'compact-4col',
         entries: [
           {
             questionNumber: 'Q1',
-            title: aiQuestion.slice(0, 60).toUpperCase(),
+            title: (aiQuestion.slice(0, 60) || 'STUDY TOPIC').toUpperCase(),
             questionText: aiQuestion || 'Study Topic',
             marks: aiMarks,
             answerRaw: aiPreview.answerFormatted,
@@ -330,161 +394,327 @@ export function DashboardClient({
             aiStatus: aiTab === 'generate' ? 'generated' : aiTab === 'combine' ? 'combined' : 'converted',
           },
         ],
-      }),
-    });
-    const data = await res.json();
-    if (res.ok && data.project) {
-      router.push(`/editor/${data.project.id}`);
-    } else {
+      });
+      router.push(`/editor/?id=${encodeURIComponent(res.project.id)}`);
+    } catch (e) {
       setBusyMsg(null);
-      setErrorMsg(data.error || 'Failed to create project');
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to create project');
     }
   };
 
   const saveSettings = async (restoreDefaults = false) => {
     setErrorMsg(null);
-    const payload = restoreDefaults
-      ? { restoreDefaults: true }
-      : {
-          ...settings,
-          aiSecrets: {
-            ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
-            ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
-            ...(anthropicKey ? { anthropicApiKey: anthropicKey } : {}),
-          },
-        };
-    const res = await fetch('/api/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (res.ok && data.settings) {
-      setSettings(data.settings);
+    const nextPrefs = restoreDefaults ? DEFAULT_APP_SETTINGS : settings;
+    const saved = await persistUserSettings(user?.uid ?? null, nextPrefs);
+    setSettings(saved);
+
+    if (!restoreDefaults) {
+      saveByokSecrets({
+        ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+        ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+        ...(anthropicKey ? { anthropicApiKey: anthropicKey } : {}),
+        ...(ollamaUrl.trim() ? { ollamaBaseUrl: ollamaUrl.trim() } : { ollamaBaseUrl: '' }),
+      });
       setGeminiKey('');
       setOpenaiKey('');
       setAnthropicKey('');
-      setSuccessMsg(restoreDefaults ? 'Restored default settings' : 'Settings saved securely');
-      setTimeout(() => setSuccessMsg(null), 3000);
+      setHasByok(hasAnyByokKey());
+    }
+
+    setSuccessMsg(restoreDefaults ? 'Restored default studio settings' : 'Settings saved');
+    setTimeout(() => setSuccessMsg(null), 3000);
+  };
+
+  const handleClearByokKeys = () => {
+    clearByokSecrets();
+    setGeminiKey('');
+    setOpenaiKey('');
+    setAnthropicKey('');
+    setOllamaUrl('');
+    setHasByok(false);
+    setAiTestResult(null);
+    setSuccessMsg('Cleared all local BYOK API keys from this browser');
+    setTimeout(() => setSuccessMsg(null), 3000);
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await testClientAiConnection(settings);
+      setAiTestResult({ ok: res.ok, message: res.message });
+    } catch (e) {
+      setAiTestResult({
+        ok: false,
+        message: e instanceof Error ? e.message : 'AI test failed',
+      });
+    } finally {
+      setTestingAi(false);
     }
   };
 
-  const pdfExports = exportsList.filter((e) => e.format === 'pdf');
-  const pngExports = exportsList.filter((e) => e.format === 'png' || e.format === 'zip');
+  const handleDownloadBackupJson = async () => {
+    setBusyMsg('Exporting portable JSON backup...');
+    try {
+      const res = await exportWorkspaceBackupJson(user?.uid ?? null);
+      triggerDownload(new Blob([res.jsonString], { type: 'application/json' }), res.fileName);
+      setSuccessMsg(`Exported ${res.projectCount} project(s) to ${res.fileName}`);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Backup export failed');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleImportBackupJson = async (file: File) => {
+    setBusyMsg('Validating and importing JSON backup...');
+    setErrorMsg(null);
+    try {
+      const text = await file.text();
+      const res = await importWorkspaceBackupJson(text, user?.uid ?? null);
+      await refreshWorkspace(user?.uid ?? null);
+      setSuccessMsg(
+        `Imported ${res.importedCount} project(s)` +
+          (res.syncedToFirestore > 0 ? ` (${res.syncedToFirestore} synced to Firestore)` : ' (saved locally)')
+      );
+      if (res.warnings.length > 0) {
+        setSyncWarning(res.warnings[0]);
+      }
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Invalid backup JSON file');
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleQuickExportPdf = async (projectId: string) => {
+    setQuickExportBusyId(projectId);
+    setErrorMsg(null);
+    try {
+      const loaded = await loadProjectWorkspace(user?.uid ?? null, projectId);
+      if (!loaded.project) throw new Error('Project not found');
+      const res = await generateClientVectorPdf(loaded.project);
+      triggerDownload(res.blob, res.fileName);
+      setSuccessMsg(`Exported vector A4 PDF (${res.pageCount} page(s))`);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'PDF export failed');
+    } finally {
+      setQuickExportBusyId(null);
+    }
+  };
+
+  const handleQuickExportPngZip = async (projectId: string) => {
+    setQuickExportBusyId(projectId);
+    setErrorMsg(null);
+    try {
+      const loaded = await loadProjectWorkspace(user?.uid ?? null, projectId);
+      if (!loaded.project) throw new Error('Project not found');
+      const res = await generateClientPngsAndZip(loaded.project, quickExportDpi, (m) => setBusyMsg(m));
+      triggerDownload(res.bundleZipBlob, res.bundleZipFileName);
+      res.pages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setSuccessMsg(`Exported ${res.pageCount} page(s) at ${quickExportDpi} DPI + PDF ZIP`);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'PNG ZIP export failed');
+    } finally {
+      setQuickExportBusyId(null);
+      setBusyMsg(null);
+    }
+  };
 
   const navItems: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'projects', label: `My Projects (${projects.length})`, icon: <FolderOpen className="w-4 h-4" /> },
-    { id: 'ai-studio', label: 'AI Answer Generator', icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'pdfs', label: `Exported PDFs (${pdfExports.length})`, icon: <FileText className="w-4 h-4" /> },
-    { id: 'pngs', label: `Exported PNGs (${pngExports.length})`, icon: <FileImage className="w-4 h-4" /> },
+    { id: 'ai-studio', label: 'AI Answer Studio', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'pdfs', label: 'PDF Export Hub', icon: <FileText className="w-4 h-4" /> },
+    { id: 'pngs', label: 'PNG & ZIP Hub', icon: <FileImage className="w-4 h-4" /> },
     { id: 'templates', label: 'Templates', icon: <LayoutTemplate className="w-4 h-4" /> },
-    { id: 'settings', label: 'Settings', icon: <SettingsIcon className="w-4 h-4" /> },
+    { id: 'settings', label: 'Settings & Keys', icon: <SettingsIcon className="w-4 h-4" /> },
   ];
 
   return (
-    <div className="min-h-dvh flex flex-col lg:flex-row bg-slate-50 overflow-x-hidden">
+    <div className="min-h-dvh flex flex-col lg:flex-row bg-[#FAFAFA] text-[#111111] overflow-x-hidden">
       {/* Mobile Header */}
-      <header className="lg:hidden h-15 bg-blue-700 text-white px-3.5 flex items-center justify-between gap-2 shadow-sm sticky top-0 z-30">
-        <button
-          type="button"
-          onClick={() => setNav('dashboard')}
-          className="text-left min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-lg"
-        >
-          <BrandMark compact inverted showTagline />
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          aria-expanded={mobileMenuOpen}
-          aria-controls="studio-sidebar-nav"
-          aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
-          className="inline-flex items-center justify-center w-11 h-11 rounded-xl hover:bg-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-white shrink-0"
-        >
-          {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </button>
+      <header className="lg:hidden bg-white border-b border-[#E5E5E5] sticky top-0 z-30">
+        <div className="h-1 w-full bg-[#E31E24]" aria-hidden="true" />
+        <div className="h-14 px-3 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setNav('dashboard')}
+            className="text-left min-w-0 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E31E24] rounded-lg"
+          >
+            <BrandMark variant="horizontal" compact />
+          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => (user ? setNav('settings') : setAuthModalOpen(true))}
+              aria-label={user ? 'Account settings' : 'Sign in'}
+              className="inline-flex items-center gap-1 px-2.5 h-9 rounded-xl border border-[#D4D4D4] bg-white hover:border-[#111111] text-[#111111] text-xs font-bold"
+            >
+              {user ? <UserIcon className="w-3.5 h-3.5 text-[#E31E24]" /> : <LogIn className="w-3.5 h-3.5 text-[#E31E24]" />}
+              <span>{user ? user.displayName.split(' ')[0] : 'Sign In'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="studio-sidebar-nav"
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-[#E5E5E5] bg-white text-[#111111] hover:border-[#E31E24] hover:text-[#E31E24] shrink-0"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
       </header>
 
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/55 lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
           aria-hidden="true"
         />
       )}
 
-      {/* Sidebar (Slide-over drawer on mobile, static sidebar on desktop) */}
+      {/* Sidebar */}
       <aside
         id="studio-sidebar-nav"
         aria-label="Apna Micro navigation"
         className={`${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        } fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] lg:static lg:w-64 bg-white border-r border-slate-200 shrink-0 lg:min-h-dvh flex flex-col transition-transform duration-200 ease-out shadow-xl lg:shadow-none`}
+        } fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] lg:static lg:w-64 bg-white border-r border-[#E5E5E5] shrink-0 lg:min-h-dvh flex flex-col transition-transform duration-200 ease-out shadow-xl lg:shadow-none`}
       >
-        <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-slate-200 bg-blue-700 text-white">
-          <BrandMark compact inverted showTagline />
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-label="Close navigation drawer"
-            className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-blue-600"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        <div className="border-b border-[#E5E5E5] bg-white">
+          <div className="h-1 w-full bg-[#E31E24]" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => {
+                setNav('dashboard');
+                setMobileMenuOpen(false);
+              }}
+              className="text-left min-w-0 cursor-pointer"
+            >
+              <BrandMark variant="horizontal" compact />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation drawer"
+              className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5E5] text-[#111111] hover:border-[#E31E24] hover:text-[#E31E24]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Account Box */}
+        <div className="p-3 border-b border-[#E5E5E5] bg-[#FAFAFA]">
+          {user ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#111111] truncate">{user.displayName}</div>
+                <div className="text-[11px] text-[#525252] truncate">{user.email}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => signOutUser()}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-2 rounded-lg border border-[#D4D4D4] bg-white hover:border-[#E31E24] hover:text-[#E31E24] text-[#111111] shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold text-[#525252] flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#E31E24] shrink-0" />
+                Local Browser Mode (IndexedDB)
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAuthModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#111111] hover:bg-[#262626] text-white text-xs font-bold cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" /> Sign In / Sync Cloud
+              </button>
+            </div>
+          )}
         </div>
 
         <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
-          {navItems.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              onClick={() => {
-                setNav(item.id);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 min-h-[42px] rounded-xl text-xs font-semibold transition-colors ${
-                nav === item.id
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {item.icon}
-              <span className="truncate">{item.label}</span>
-            </button>
-          ))}
+          {navItems.map((item) => {
+            const active = nav === item.id;
+            return (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => {
+                  setNav(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 min-h-[42px] rounded-xl text-xs font-bold transition-colors border cursor-pointer ${
+                  active
+                    ? 'bg-[#FEF2F2] text-[#E31E24] border-[#FECACA] border-l-4 border-l-[#E31E24]'
+                    : 'text-[#111111] border-transparent hover:bg-[#F5F5F5]'
+                }`}
+              >
+                <span className={active ? 'text-[#E31E24]' : 'text-[#525252]'}>{item.icon}</span>
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
 
-          <div className="pt-3 mt-3 border-t border-slate-200 space-y-1">
-            <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+          <div className="pt-3 mt-3 border-t border-[#E5E5E5] space-y-1">
+            <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#525252]">
               Apna Micro Info
             </div>
             <Link
-              href="/features"
+              href="/features/"
               onClick={() => setMobileMenuOpen(false)}
-              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-[#111111] hover:bg-[#F5F5F5]"
             >
-              <Sparkles className="w-4 h-4 text-blue-700" /> Features
+              <Sparkles className="w-4 h-4 text-[#E31E24]" /> Features
             </Link>
             <Link
-              href="/about"
+              href="/about/"
               onClick={() => setMobileMenuOpen(false)}
-              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-[#111111] hover:bg-[#F5F5F5]"
             >
-              <Info className="w-4 h-4 text-blue-700" /> About Apna Micro
+              <Info className="w-4 h-4 text-[#E31E24]" /> About Apna Micro
             </Link>
             <Link
-              href="/contact"
+              href="/contact/"
               onClick={() => setMobileMenuOpen(false)}
-              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-[#111111] hover:bg-[#F5F5F5]"
             >
-              <Mail className="w-4 h-4 text-blue-700" /> Contact
+              <Mail className="w-4 h-4 text-[#E31E24]" /> Contact
             </Link>
+            {!user && (
+              <Link
+                href="/register/"
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-[#111111] hover:bg-[#F5F5F5]"
+              >
+                <UserPlus className="w-4 h-4 text-[#E31E24]" /> Create Account
+              </Link>
+            )}
           </div>
         </nav>
 
-        <div className="p-3 m-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-900">
-          <div className="font-bold">Default A4 Print Spec</div>
-          <div className="text-blue-800 mt-0.5">
+        <div className="p-3 m-3 rounded-xl bg-[#111111] text-white text-[11px]">
+          <div className="font-bold flex items-center justify-between">
+            <span>Spark Mode</span>
+            <span className="px-2 py-0.5 rounded-full bg-[#E31E24] text-white text-[10px] font-bold">
+              {dataSource === 'firestore' ? 'Firestore' : 'IndexedDB'}
+            </span>
+          </div>
+          <div className="text-neutral-300 mt-1">
             210 × 297 mm · Size {settings.defaultFontSize} · {settings.defaultDpi} DPI
           </div>
         </div>
@@ -493,797 +723,1032 @@ export function DashboardClient({
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-        {(errorMsg || successMsg || busyMsg) && (
-          <div
-            className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between ${
-              errorMsg
-                ? 'bg-red-50 text-red-700 border border-red-200'
-                : busyMsg
-                  ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              {busyMsg && <Loader2 className="w-4 h-4 animate-spin" />}
-              {errorMsg || busyMsg || successMsg}
-            </span>
-            <button
-              onClick={() => {
-                setErrorMsg(null);
-                setSuccessMsg(null);
-              }}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* DASHBOARD VIEW */}
-        {nav === 'dashboard' && (
-          <>
-            <section className="bg-gradient-to-r from-blue-700 to-blue-600 rounded-2xl p-4 sm:p-6 text-white shadow-md">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 mb-1">
-                    Bade Answers, Chhote Notes. Apna Micro!
-                  </p>
-                  <h1 className="text-xl sm:text-2xl font-extrabold leading-snug">
-                    Apna Micro – Create Exam-Ready A4 Micro Notes
-                  </h1>
-                  <p className="text-xs sm:text-sm text-blue-50 mt-1.5 max-w-2xl leading-relaxed">
-                    Import question banks, OCR scanned answer sheets, generate or combine answers with AI, customize
-                    columns &amp; typography, and export genuine vector PDFs &amp; Ultra-HD 300/600 DPI PNGs.
-                  </p>
+          {(errorMsg || successMsg || busyMsg || syncWarning) && (
+            <div className="space-y-2">
+              {(errorMsg || successMsg || busyMsg) && (
+                <AmStatusBanner
+                  tone={errorMsg ? 'error' : busyMsg ? 'busy' : 'success'}
+                  busy={Boolean(busyMsg)}
+                  message={errorMsg || busyMsg || successMsg || ''}
+                  onDismiss={() => {
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                />
+              )}
+              {syncWarning && (
+                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#111111] text-xs font-medium flex items-center justify-between gap-2">
+                  <span>{syncWarning}</span>
+                  <button type="button" onClick={() => setSyncWarning(null)} aria-label="Dismiss warning" className="p-1 text-[#E31E24]">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* DASHBOARD VIEW */}
+          {nav === 'dashboard' && (
+            <>
+              <section className="bg-white rounded-2xl border border-[#E5E5E5] border-l-4 border-l-[#E31E24] p-4 sm:p-6 shadow-xs">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+                    <div className="hidden sm:flex shrink-0 p-3 rounded-2xl bg-[#FAFAFA] border border-[#E5E5E5]">
+                      <BrandMark variant="full" compact />
+                    </div>
+                    <div className="min-w-0 space-y-1.5">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[10px] font-extrabold uppercase tracking-wider text-[#E31E24]">
+                        Micro Notes Maker for Students
+                      </span>
+                      <h1 className="text-xl sm:text-2xl font-extrabold leading-snug text-[#111111]">
+                        Apna Micro – Create Exam-Ready A4 Micro Notes
+                      </h1>
+                      <p className="text-xs sm:text-sm text-[#525252] max-w-2xl leading-relaxed">
+                        Import PDFs or images with local browser OCR, generate or combine answers, edit 1–4 column A4 layouts live, and export genuine vector PDFs &amp; 300/600 DPI PNG ZIPs.
+                      </p>
+                      <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setModalMode('create')}
+                          className={`${AM_CLASSES.btnPrimary} px-4 min-h-[44px] text-xs sm:text-sm`}
+                        >
+                          <Plus className="w-4 h-4" /> Create New Micro Notes
+                        </button>
+                        {!user && (
+                          <button
+                            type="button"
+                            onClick={() => setAuthModalOpen(true)}
+                            className={`${AM_CLASSES.btnBlack} px-4 min-h-[44px] text-xs sm:text-sm`}
+                          >
+                            <LogIn className="w-4 h-4" /> Sign In / Sync
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Quick Workflows */}
+              <section>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">Quick Workflows</h2>
+                  <span className="text-[11px] font-semibold text-[#525252]">100% Client-Side A4 Tools</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('create')}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <FilePlus2 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Create New Micro Notes</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Start a blank A4 studio project with live column &amp; font controls.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('pdf')}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Import PDF</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Extract text PDFs or run private browser OCR on scanned pages.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('images')}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <ImageIcon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Import Images</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Batch OCR JPG/PNG/WEBP study photos locally in your browser.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('paste-q')}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <ClipboardList className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Paste Questions</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Paste numbered exam questions &amp; auto-build a structured study deck.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('paste-a')}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Paste Answers</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Paste existing Q&amp;A sets or notes and paginate neatly across A4 pages.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiTab('generate');
+                      setNav('ai-studio');
+                    }}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <Sparkles className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Generate Answers with AI</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Use your own BYOK key or Firebase AI Logic (Spark) for marks-fitted answers.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiTab('combine');
+                      setNav('ai-studio');
+                    }}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
+                      <Layers className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111111]">Combine Multiple Answers</div>
+                      <div className="text-xs text-[#525252] mt-0.5">
+                        Merge 2–4+ answers into one deduplicated micro note (works offline too!).
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </section>
+
+              {/* Recent Documents */}
+              <section>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">Recent Documents</h2>
+                  <button
+                    type="button"
+                    onClick={() => setNav('projects')}
+                    className="text-xs font-bold text-[#E31E24] hover:underline py-1 cursor-pointer"
+                  >
+                    View All ({projects.length})
+                  </button>
+                </div>
+                {loadingProjects && projects.length === 0 ? (
+                  <div className="p-8 rounded-2xl bg-white border border-[#E5E5E5] text-center text-xs text-[#525252] flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#E31E24]" /> Loading projects...
+                  </div>
+                ) : projects.length === 0 ? (
+                  <AmEmptyState
+                    title="No projects saved yet"
+                    description='Click "Create New Micro Notes" or "Import PDF" above to begin, or import your SQLite backup in Settings & Keys.'
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => setModalMode('create')}
+                        className={`${AM_CLASSES.btnPrimary} px-4 py-2 text-xs`}
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Create First Micro Note
+                      </button>
+                    }
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {projects.slice(0, 6).map((p) => (
+                      <div
+                        key={p.id}
+                        className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] transition-all flex flex-col justify-between gap-3 min-w-0"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <Link
+                              href={`/editor/?id=${encodeURIComponent(p.id)}`}
+                              className="text-sm font-bold text-[#111111] hover:text-[#E31E24] line-clamp-1 break-words"
+                            >
+                              {p.title}
+                            </Link>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#111111] text-white font-bold shrink-0">
+                              {p.pageSettings.columns} Col
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#525252] mt-1">
+                            {p.entryCount ?? 0} questions · Size {p.textStyle.fontSize}pt
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-[#F5F5F5] text-xs">
+                          <span className="text-[11px] text-[#525252]">
+                            {(p.updatedAt || '').slice(0, 10)}
+                          </span>
+                          <Link
+                            href={`/editor/?id=${encodeURIComponent(p.id)}`}
+                            className="font-bold text-[#E31E24] hover:underline inline-flex items-center gap-1 py-1"
+                          >
+                            Open Studio <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {/* MY PROJECTS VIEW */}
+          {nav === 'projects' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h1 className="text-lg font-extrabold text-[#111111]">
+                  My Projects ({projects.length}) · {dataSource === 'firestore' ? 'Cloud Firestore' : 'Local IndexedDB'}
+                </h1>
                 <button
                   type="button"
                   onClick={() => setModalMode('create')}
-                  className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-white text-blue-700 hover:bg-blue-50 text-xs sm:text-sm font-bold shadow-sm shrink-0 w-full md:w-auto"
+                  className={`${AM_CLASSES.btnPrimary} px-3.5 min-h-[40px] text-xs`}
                 >
-                  <Plus className="w-4 h-4" /> Create New Micro Notes
-                </button>
-              </div>
-            </section>
-
-            {/* Quick Input & Creation Cards */}
-            <section>
-              <h2 className="text-sm font-bold text-slate-800 mb-3">Quick Workflows</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setModalMode('create')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <FilePlus2 className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Create New Micro Notes</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Start a blank A4 studio project with live column & font controls.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setModalMode('pdf')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Import PDF</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Extract questions from vector PDFs or OCR scanned multi-column PDFs.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setModalMode('images')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <ImageIcon className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Import Images</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Batch upload JPG/PNG/WEBP study photos & extract editable text.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setModalMode('paste-q')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <ClipboardList className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Paste Questions</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Paste numbered exam questions & auto-build a structured study deck.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setModalMode('paste-a')}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <FileText className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Paste Answers</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Paste existing Q&A sets or notes and paginate neatly across A4 pages.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiTab('generate');
-                    setNav('ai-studio');
-                  }}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <Sparkles className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Generate Answers with AI</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Generate 2, 4, 6, 8, or 16-mark answers and format existing notes.
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiTab('combine');
-                    setNav('ai-studio');
-                  }}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0"
-                >
-                  <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 shrink-0">
-                    <Layers className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900">Combine Multiple Answers</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Merge 2–4+ answers into one deduplicated, exam-ready micro note.
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </section>
-
-            {/* Recent Documents */}
-            <section>
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-bold text-slate-800">Recent Documents</h2>
-                <button onClick={() => setNav('projects')} className="text-xs font-semibold text-blue-700 hover:underline py-1">
-                  View All ({projects.length})
+                  <Plus className="w-4 h-4" /> New Project
                 </button>
               </div>
               {projects.length === 0 ? (
-                <div className="p-8 rounded-2xl bg-white border border-dashed border-slate-300 text-center">
-                  <p className="text-sm font-semibold text-slate-700">No projects saved yet</p>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Click &quot;Create New Micro Notes&quot; or &quot;Import PDF&quot; above to begin.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {projects.slice(0, 6).map((p) => (
-                    <div
-                      key={p.id}
-                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-400 transition-all flex flex-col justify-between gap-3 min-w-0"
+                <AmEmptyState
+                  title="No micro note projects yet"
+                  description="Create a new project or import an existing PDF / JSON backup to organize your study sheets here."
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('create')}
+                      className={`${AM_CLASSES.btnPrimary} px-4 py-2 text-xs`}
                     >
-                      <div className="min-w-0">
+                      <Plus className="w-3.5 h-3.5" /> Create Project
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {projects.map((p) => (
+                    <div key={p.id} className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#111111] transition-colors space-y-3 min-w-0">
+                      {renamingId === p.id ? (
+                        <div className="flex gap-1.5">
+                          <input
+                            value={renameText}
+                            onChange={(e) => setRenameText(e.target.value)}
+                            className="flex-1 min-w-0 text-sm sm:text-xs px-2.5 py-1.5 border border-[#E31E24] rounded-lg bg-white text-[#111111] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRenameSubmit(p.id)}
+                            className="px-3 py-1.5 bg-[#E31E24] text-white text-xs font-bold rounded-lg shrink-0 cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      ) : (
                         <div className="flex items-start justify-between gap-2">
                           <Link
-                            href={`/editor/${p.id}`}
-                            className="text-sm font-bold text-slate-900 hover:text-blue-700 line-clamp-1 break-words"
+                            href={`/editor/?id=${encodeURIComponent(p.id)}`}
+                            className="text-sm font-bold text-[#111111] hover:text-[#E31E24] break-words min-w-0"
                           >
                             {p.title}
                           </Link>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-semibold shrink-0">
-                            {p.pageSettings.columns} Col
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingId(p.id);
+                              setRenameText(p.title);
+                            }}
+                            className="p-1.5 text-[#525252] hover:text-[#E31E24] shrink-0 cursor-pointer"
+                            title="Rename"
+                            aria-label={`Rename ${p.title}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <p className="text-xs text-slate-600 mt-1">
-                          {p.entryCount ?? 0} questions · Size {p.textStyle.fontSize}pt
-                        </p>
+                      )}
+                      <div className="text-xs text-[#525252]">
+                        {p.entryCount ?? 0} Q&amp;As · {p.pageSettings.columns} columns · {p.textStyle.fontSize}pt
                       </div>
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                        <span className="text-[11px] text-slate-600">
-                          {(p.updatedAt || '').slice(0, 10)}
-                        </span>
+                      <div className="flex items-center justify-between pt-2 border-t border-[#F5F5F5]">
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateProject(p.id)}
+                            className="p-2 rounded-lg border border-[#E5E5E5] hover:border-[#111111] text-[#111111] cursor-pointer"
+                            title="Duplicate"
+                            aria-label={`Duplicate ${p.title}`}
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProject(p.id)}
+                            className="p-2 rounded-lg border border-[#E5E5E5] hover:bg-[#FEF2F2] hover:border-[#FECACA] text-[#E31E24] cursor-pointer"
+                            title="Delete"
+                            aria-label={`Delete ${p.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <Link
-                          href={`/editor/${p.id}`}
-                          className="font-semibold text-blue-700 hover:underline inline-flex items-center gap-1 py-1"
+                          href={`/editor/?id=${encodeURIComponent(p.id)}`}
+                          className="px-3.5 py-2 rounded-xl bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold"
                         >
-                          Open Studio <ExternalLink className="w-3 h-3" />
+                          Edit A4 Notes
                         </Link>
                       </div>
                     </div>
                   ))}
                 </div>
               )}
-            </section>
-          </>
-        )}
-
-        {/* MY PROJECTS VIEW */}
-        {nav === 'projects' && (
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-lg font-bold text-slate-900">My Projects ({projects.length})</h1>
-              <button
-                type="button"
-                onClick={() => setModalMode('create')}
-                className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-blue-600 text-white text-xs font-semibold"
-              >
-                <Plus className="w-4 h-4" /> New Project
-              </button>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {projects.map((p) => (
-                <div key={p.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 min-w-0">
-                  {renamingId === p.id ? (
-                    <div className="flex gap-1.5">
-                      <input
-                        value={renameText}
-                        onChange={(e) => setRenameText(e.target.value)}
-                        className="flex-1 min-w-0 text-sm sm:text-xs px-2.5 py-1.5 border border-blue-400 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRenameSubmit(p.id)}
-                        className="px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-lg shrink-0"
-                      >
-                        Save
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-start justify-between gap-2">
-                      <Link href={`/editor/${p.id}`} className="text-sm font-bold text-slate-900 hover:text-blue-700 break-words min-w-0">
-                        {p.title}
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingId(p.id);
-                          setRenameText(p.title);
-                        }}
-                        className="p-1.5 text-slate-600 hover:text-blue-700 shrink-0"
-                        title="Rename"
-                        aria-label={`Rename ${p.title}`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                  <div className="text-xs text-slate-600">
-                    {p.entryCount ?? 0} Q&amp;As · {p.pageSettings.columns} columns · {p.textStyle.fontSize}pt
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleDuplicateProject(p.id)}
-                        className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700"
-                        title="Duplicate"
-                        aria-label={`Duplicate ${p.title}`}
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProject(p.id)}
-                        className="p-2 rounded-lg border border-slate-200 hover:bg-red-50 text-red-600"
-                        title="Delete"
-                        aria-label={`Delete ${p.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <Link
-                      href={`/editor/${p.id}`}
-                      className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                    >
-                      Edit A4 Notes
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* AI ANSWER GENERATOR STUDIO */}
-        {nav === 'ai-studio' && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
-            <div>
-              <h1 className="text-lg font-bold text-slate-900">AI Answer Generator &amp; Consolidator</h1>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Mode A generates answers by marks (requires configured AI API key). Modes B &amp; C also work natively
-                with deterministic structuring &amp; multi-source deduplication.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-              {(
-                [
-                  ['generate', 'Mode A: Question → Answer'],
-                  ['convert', 'Mode B: Existing Answer → Micro Notes'],
-                  ['combine', 'Mode C: Multiple Answers → 1 Answer'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  onClick={() => {
-                    setAiTab(id);
-                    setAiPreview(null);
-                  }}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold ${
-                    aiTab === id ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div className="md:col-span-3">
-                <label className="text-xs font-semibold text-slate-700">Examination Question</label>
-                <input
-                  value={aiQuestion}
-                  onChange={(e) => setAiQuestion(e.target.value)}
-                  placeholder="e.g., Explain variable-speed synchronous motor drives."
-                  className="w-full mt-1 px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-slate-700">Marks</label>
-                <select
-                  value={aiMarks}
-                  onChange={(e) => setAiMarks(Number(e.target.value))}
-                  className="w-full mt-1 px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white"
-                >
-                  {[2, 4, 6, 8, 16].map((m) => (
-                    <option key={m} value={m}>
-                      {m} Marks
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {aiTab === 'convert' && (
-              <div>
-                <label className="text-xs font-semibold text-slate-700">Existing Answer Text</label>
-                <textarea
-                  rows={6}
-                  value={aiSingleAnswer}
-                  onChange={(e) => setAiSingleAnswer(e.target.value)}
-                  placeholder="Paste your raw answer here. Terminology, definitions, and formulas are preserved..."
-                  className="w-full mt-1 p-3 text-xs border border-slate-300 rounded-xl"
-                />
-              </div>
-            )}
-
-            {aiTab === 'combine' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {aiMultiAnswers.map((ans, idx) => (
-                  <div key={idx}>
-                    <label className="text-xs font-semibold text-slate-700">Answer Source {idx + 1}</label>
-                    <textarea
-                      rows={4}
-                      value={ans}
-                      onChange={(e) =>
-                        setAiMultiAnswers((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
-                      }
-                      placeholder={`Paste source answer ${idx + 1}...`}
-                      className="w-full mt-1 p-2.5 text-xs border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <button
-              disabled={aiBusy}
-              onClick={runStandaloneAi}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50"
-            >
-              {aiBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              Run AI Preview
-            </button>
-
-            {aiPreview && (
-              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-blue-900">
-                    Preview ({aiPreview.provider})
-                  </span>
-                  <button
-                    onClick={createProjectFromAiPreview}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-                  >
-                    <Check className="w-3.5 h-3.5" /> Open in A4 Studio
-                  </button>
-                </div>
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-                  {aiPreview.reviewNote}
-                </p>
-                <textarea
-                  rows={10}
-                  value={aiPreview.answerFormatted}
-                  onChange={(e) => setAiPreview({ ...aiPreview, answerFormatted: e.target.value })}
-                  className="w-full p-3 text-xs font-mono border border-slate-300 rounded-xl bg-white"
-                />
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* EXPORTED PDFs */}
-        {nav === 'pdfs' && (
-          <section className="space-y-3">
-            <h1 className="text-lg font-bold text-slate-900">Exported PDFs ({pdfExports.length})</h1>
-            {pdfExports.length === 0 ? (
-              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-600">
-                No PDFs exported yet. Open a project and click Export PDF.
-              </div>
-            ) : (
-              <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
-                {pdfExports.map((ex) => (
-                  <div key={ex.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">{ex.fileName}</div>
-                      <div className="text-xs text-slate-600 break-words">
-                        {ex.projectTitle} · {ex.pageCount} pages · {Math.round(ex.fileSize / 1024)} KB ·{' '}
-                        {(ex.createdAt || '').slice(0, 16).replace('T', ' ')} UTC
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2 shrink-0">
-                      <a
-                        href={`/api/exports/${ex.id}/download?inline=1`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center justify-center px-3.5 min-h-[38px] rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
-                      >
-                        Preview
-                      </a>
-                      <a
-                        href={`/api/exports/${ex.id}/download`}
-                        className="inline-flex items-center justify-center gap-1 px-3.5 min-h-[38px] rounded-lg bg-blue-600 text-white text-xs font-semibold"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Download
-                      </a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* EXPORTED PNGs */}
-        {nav === 'pngs' && (
-          <section className="space-y-3">
-            <h1 className="text-lg font-bold text-slate-900">Exported Ultra-HD PNGs ({pngExports.length})</h1>
-            {pngExports.length === 0 ? (
-              <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-600">
-                No PNG pages rendered yet. Open a project → Export tab → Render PNG Pages (150/300/600 DPI).
-              </div>
-            ) : (
-              <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
-                {pngExports.map((ex) => (
-                  <div key={ex.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">{ex.fileName}</div>
-                      <div className="text-xs text-slate-600">
-                        {ex.projectTitle} · {ex.dpi} DPI · {ex.format.toUpperCase()} ·{' '}
-                        {Math.round(ex.fileSize / 1024)} KB
-                      </div>
-                    </div>
-                    <a
-                      href={`/api/exports/${ex.id}/download`}
-                      className="inline-flex items-center justify-center gap-1 px-3.5 min-h-[38px] rounded-lg bg-slate-900 text-white text-xs font-semibold shrink-0 w-full sm:w-auto"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Download
-                    </a>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* TEMPLATES GALLERY */}
-        {nav === 'templates' && (
-          <section className="space-y-4">
-            <h1 className="text-lg font-bold text-slate-900">Print-Ready A4 Templates</h1>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {initialTemplates.map((tpl) => (
-                <div key={tpl.id} className="p-4 rounded-2xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-slate-900">{tpl.name}</span>
-                    </div>
-                    <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">
-                      {tpl.previewBadge}
-                    </span>
-                    <p className="text-xs text-slate-600 mt-2">{tpl.description}</p>
-                  </div>
+              {hasMoreProjects && (
+                <div className="flex justify-center pt-2">
                   <button
                     type="button"
-                    onClick={() => handleCreateProject(tpl.id)}
-                    className="w-full min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                    disabled={loadingProjects}
+                    onClick={handleLoadMoreProjects}
+                    className={`${AM_CLASSES.btnOutline} px-5 py-2.5 text-xs`}
                   >
-                    Use Template
+                    {loadingProjects ? 'Loading...' : 'Load More Projects'}
                   </button>
                 </div>
-              ))}
-            </div>
-          </section>
-        )}
+              )}
+            </section>
+          )}
 
-        {/* SETTINGS */}
-        {nav === 'settings' && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-5 max-w-3xl">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-lg font-bold text-slate-900">Studio &amp; AI Settings</h1>
-              <button
-                onClick={() => saveSettings(true)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Restore Defaults
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          {/* AI ANSWER GENERATOR STUDIO */}
+          {nav === 'ai-studio' && (
+            <section className="bg-white rounded-2xl border border-[#E5E5E5] p-4 sm:p-5 space-y-4">
               <div>
-                <label className="font-semibold text-slate-700">Default Font Size (7–24)</label>
-                <input
-                  type="number"
-                  min={7}
-                  max={24}
-                  value={settings.defaultFontSize}
-                  onChange={(e) => setSettings({ ...settings, defaultFontSize: Number(e.target.value) })}
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">Default Font Family</label>
-                <select
-                  value={settings.defaultFontFamily}
-                  onChange={(e) =>
-                    setSettings({ ...settings, defaultFontFamily: e.target.value as FontFamilyId })
-                  }
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                >
-                  <option value="times">Times New Roman</option>
-                  <option value="inter">Inter Sans</option>
-                  <option value="georgia">Georgia</option>
-                  <option value="arial">Arial</option>
-                  <option value="mono">Monospace</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">Default Column Count</label>
-                <select
-                  value={settings.defaultColumns}
-                  onChange={(e) =>
-                    setSettings({ ...settings, defaultColumns: Number(e.target.value) as 1 | 2 | 3 | 4 })
-                  }
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                >
-                  <option value={1}>1 Column</option>
-                  <option value={2}>2 Columns</option>
-                  <option value={3}>3 Columns</option>
-                  <option value={4}>4 Columns</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">Default PNG DPI</label>
-                <select
-                  value={settings.defaultDpi}
-                  onChange={(e) =>
-                    setSettings({ ...settings, defaultDpi: Number(e.target.value) as 150 | 300 | 600 })
-                  }
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                >
-                  <option value={150}>150 DPI</option>
-                  <option value={300}>300 DPI (Default Print)</option>
-                  <option value={600}>600 DPI (Ultra-HD)</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">AI Provider</label>
-                <select
-                  value={settings.aiProvider}
-                  onChange={(e) =>
-                    setSettings({ ...settings, aiProvider: e.target.value as AppSettings['aiProvider'] })
-                  }
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                >
-                  <option value="auto">Auto-detect Configured Key</option>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="openai">OpenAI / Compatible</option>
-                  <option value="anthropic">Anthropic Claude</option>
-                  <option value="ollama">Local Ollama</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">AI Model Override (Optional)</label>
-                <input
-                  value={settings.aiModel}
-                  onChange={(e) => setSettings({ ...settings, aiModel: e.target.value })}
-                  placeholder="e.g., gemini-2.5-flash or gpt-4o-mini"
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-800">Server-Side AI API Keys (Stored securely on server)</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    settings.aiApiKeyConfigured
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {settings.aiApiKeyConfigured ? 'Key Configured' : 'No Key Configured'}
-                </span>
-              </div>
-              <input
-                type="password"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="Set GEMINI_API_KEY (leave blank to keep existing)"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-              />
-              <input
-                type="password"
-                value={openaiKey}
-                onChange={(e) => setOpenaiKey(e.target.value)}
-                placeholder="Set OPENAI_API_KEY (leave blank to keep existing)"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-              />
-              <input
-                type="password"
-                value={anthropicKey}
-                onChange={(e) => setAnthropicKey(e.target.value)}
-                placeholder="Set ANTHROPIC_API_KEY (leave blank to keep existing)"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => saveSettings(false)}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
-              >
-                Save Settings
-              </button>
-              <button
-                disabled={testingAi}
-                onClick={handleTestAiConnection}
-                className="px-4 py-2.5 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold disabled:opacity-50"
-              >
-                {testingAi ? 'Testing AI...' : 'Test AI Connection'}
-              </button>
-            </div>
-
-            {aiTestResult && (
-              <div
-                className={`p-3 rounded-xl text-xs font-semibold ${
-                  aiTestResult.ok
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
-                }`}
-              >
-                {aiTestResult.message}
-              </div>
-            )}
-
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
-              <div>
-                <div className="font-bold text-slate-800">Database Backup & Restore (SQLite)</div>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Download a transactionally safe backup of all projects, Q&As, templates, and exports, or restore from a `.db` backup.
+                <h1 className="text-lg font-extrabold text-[#111111]">AI Answer Generator &amp; Consolidator</h1>
+                <p className="text-xs text-[#525252] mt-0.5">
+                  Mode A uses your browser BYOK API key or Spark Firebase AI Logic. Modes B &amp; C also work offline with deterministic structuring &amp; deduplication.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href="/api/database/backup"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800"
-                >
-                  <Download className="w-3.5 h-3.5" /> Download DB Backup (.db)
-                </a>
-                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer hover:bg-slate-100">
-                  <Upload className="w-3.5 h-3.5 text-blue-600" /> Restore from Backup
-                  <input
-                    type="file"
-                    accept=".db,.sqlite"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleRestoreDatabase(f);
-                      e.target.value = '';
+
+              <div className="flex flex-wrap gap-2 border-b border-[#E5E5E5] pb-3">
+                {(
+                  [
+                    ['generate', 'Mode A: Question → Answer'],
+                    ['convert', 'Mode B: Existing Answer → Micro Notes'],
+                    ['combine', 'Mode C: Multiple Answers → 1 Answer'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    type="button"
+                    key={id}
+                    onClick={() => {
+                      setAiTab(id);
+                      setAiPreview(null);
                     }}
-                  />
-                </label>
+                    className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                      aiTab === id ? 'bg-[#E31E24] text-white' : 'bg-[#F5F5F5] text-[#111111] hover:bg-[#E5E5E5]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-            </div>
-          </section>
-        )}
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="md:col-span-3">
+                  <label className="text-xs font-bold text-[#111111]">Examination Question</label>
+                  <input
+                    value={aiQuestion}
+                    onChange={(e) => setAiQuestion(e.target.value)}
+                    placeholder="e.g., Explain variable-speed synchronous motor drives."
+                    className={`${AM_CLASSES.input} mt-1`}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-[#111111]">Marks</label>
+                  <select
+                    value={aiMarks}
+                    onChange={(e) => setAiMarks(Number(e.target.value))}
+                    className={`${AM_CLASSES.select} mt-1`}
+                  >
+                    {[2, 4, 6, 8, 16].map((m) => (
+                      <option key={m} value={m}>
+                        {m} Marks
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {aiTab === 'convert' && (
+                <div>
+                  <label className="text-xs font-bold text-[#111111]">Existing Answer Text</label>
+                  <textarea
+                    rows={6}
+                    value={aiSingleAnswer}
+                    onChange={(e) => setAiSingleAnswer(e.target.value)}
+                    placeholder="Paste your raw answer here. Terminology, definitions, and formulas are preserved..."
+                    className={`${AM_CLASSES.input} mt-1 p-3`}
+                  />
+                </div>
+              )}
+
+              {aiTab === 'combine' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {aiMultiAnswers.map((ans, idx) => (
+                    <div key={idx}>
+                      <label className="text-xs font-bold text-[#111111]">Answer Source {idx + 1}</label>
+                      <textarea
+                        rows={4}
+                        value={ans}
+                        onChange={(e) =>
+                          setAiMultiAnswers((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                        }
+                        placeholder={`Paste source answer ${idx + 1}...`}
+                        className={`${AM_CLASSES.input} mt-1 p-2.5`}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={aiBusy}
+                onClick={runStandaloneAi}
+                className={`${AM_CLASSES.btnPrimary} px-4 py-2.5 text-xs`}
+              >
+                {aiBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+                Run Preview
+              </button>
+
+              {aiPreview && (
+                <div className="p-4 rounded-xl border border-[#111111] bg-[#FAFAFA] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[#111111]">
+                      Preview ({aiPreview.provider})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={createProjectFromAiPreview}
+                      className={`${AM_CLASSES.btnPrimary} px-3 py-1.5 text-xs`}
+                    >
+                      <Check className="w-3.5 h-3.5" /> Open in A4 Studio
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#E31E24] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-2.5 py-1 font-medium">
+                    {aiPreview.reviewNote}
+                  </p>
+                  <textarea
+                    rows={10}
+                    value={aiPreview.answerFormatted}
+                    onChange={(e) => setAiPreview({ ...aiPreview, answerFormatted: e.target.value })}
+                    className="w-full p-3 text-sm sm:text-xs font-mono border border-[#D4D4D4] rounded-xl bg-white text-[#111111] focus:border-[#E31E24] focus:outline-none"
+                  />
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* PDF EXPORT HUB */}
+          {nav === 'pdfs' && (
+            <section className="space-y-3">
+              <div>
+                <h1 className="text-lg font-extrabold text-[#111111]">Client Vector PDF Export Hub</h1>
+                <p className="text-xs text-[#525252]">
+                  Exports genuine selectable-text A4 PDFs directly in your browser using embedded open-license fonts.
+                </p>
+              </div>
+              {projects.length === 0 ? (
+                <AmEmptyState
+                  title="No documents ready for PDF export"
+                  description="Create or import a project first to generate printable 210 × 297 mm vector PDF notes."
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('create')}
+                      className={`${AM_CLASSES.btnPrimary} px-4 py-2 text-xs`}
+                    >
+                      <Plus className="w-3.5 h-3.5" /> New Micro Note
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="bg-white rounded-2xl border border-[#E5E5E5] divide-y divide-[#E5E5E5]">
+                  {projects.map((p) => (
+                    <div key={p.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#111111] truncate">{p.title}</div>
+                        <div className="text-xs text-[#525252]">
+                          {p.entryCount ?? 0} questions · {p.pageSettings.columns} Columns · {p.textStyle.fontSize}pt
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <Link
+                          href={`/editor/?id=${encodeURIComponent(p.id)}`}
+                          className={`${AM_CLASSES.btnOutline} px-3.5 min-h-[38px] text-xs`}
+                        >
+                          Open Studio
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={quickExportBusyId === p.id}
+                          onClick={() => handleQuickExportPdf(p.id)}
+                          className={`${AM_CLASSES.btnPrimary} px-3.5 min-h-[38px] text-xs`}
+                        >
+                          {quickExportBusyId === p.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          Download A4 PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* PNG & ZIP HUB */}
+          {nav === 'pngs' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-lg font-extrabold text-[#111111]">Ultra-HD PNG &amp; ZIP Export Hub</h1>
+                  <p className="text-xs text-[#525252]">
+                    Renders A4 pages page-by-page inside your browser at 150, 300, or 600 DPI into a PDF + PNG ZIP bundle.
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  {([150, 300, 600] as const).map((dpi) => (
+                    <button
+                      type="button"
+                      key={dpi}
+                      onClick={() => setQuickExportDpi(dpi)}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                        quickExportDpi === dpi
+                          ? 'bg-[#E31E24] text-white border-[#E31E24]'
+                          : 'bg-white border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
+                      }`}
+                    >
+                      {dpi} DPI
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {projects.length === 0 ? (
+                <AmEmptyState
+                  title="No documents ready for PNG / ZIP export"
+                  description="Create or import a project first to render 150, 300, or 600 DPI PNG pages and ZIP bundles."
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('create')}
+                      className={`${AM_CLASSES.btnPrimary} px-4 py-2 text-xs`}
+                    >
+                      <Plus className="w-3.5 h-3.5" /> New Micro Note
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="bg-white rounded-2xl border border-[#E5E5E5] divide-y divide-[#E5E5E5]">
+                  {projects.map((p) => (
+                    <div key={p.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#111111] truncate">{p.title}</div>
+                        <div className="text-xs text-[#525252]">
+                          Target: {quickExportDpi} DPI ({quickExportDpi === 600 ? '4961×7016 px' : quickExportDpi === 300 ? '2480×3508 px' : '1240×1754 px'})
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={quickExportBusyId === p.id}
+                        onClick={() => handleQuickExportPngZip(p.id)}
+                        className={`${AM_CLASSES.btnBlack} px-3.5 min-h-[38px] text-xs shrink-0 w-full sm:w-auto`}
+                      >
+                        {quickExportBusyId === p.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E31E24]" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        Export {quickExportDpi} DPI ZIP
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TEMPLATES GALLERY */}
+          {nav === 'templates' && (
+            <section className="space-y-4">
+              <h1 className="text-lg font-extrabold text-[#111111]">Print-Ready A4 Templates</h1>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {templates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#111111] transition-colors flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <span className="text-sm font-bold text-[#111111] block">{tpl.name}</span>
+                      <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] font-bold">
+                        {tpl.previewBadge}
+                      </span>
+                      <p className="text-xs text-[#525252] mt-2">{tpl.description}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCreateProject(tpl.id)}
+                      className={`${AM_CLASSES.btnPrimary} w-full min-h-[40px] text-xs`}
+                    >
+                      Use Template
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* SETTINGS & PROFILE */}
+          {nav === 'settings' && (
+            <section className="bg-white rounded-2xl border border-[#E5E5E5] p-4 sm:p-5 space-y-5 max-w-3xl">
+              {/* Profile Card */}
+              <div className="p-4 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-[#111111] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+                    {user ? user.displayName.slice(0, 1).toUpperCase() : 'G'}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-[#111111] truncate">
+                      {user ? user.displayName : 'Guest Student Workspace'}
+                    </div>
+                    <div className="text-xs text-[#525252] truncate">
+                      {user ? user.email : 'Local Browser Mode (IndexedDB) · Sign in to sync across devices'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={() => signOutUser()}
+                      className={`${AM_CLASSES.btnOutline} px-3 py-2 text-xs`}
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-[#E31E24]" /> Sign Out
+                    </button>
+                  ) : (
+                    <>
+                      <Link href="/login/" className={`${AM_CLASSES.btnOutline} px-3 py-2 text-xs`}>
+                        Sign In
+                      </Link>
+                      <Link href="/register/" className={`${AM_CLASSES.btnPrimary} px-3 py-2 text-xs`}>
+                        Create Account
+                      </Link>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h1 className="text-lg font-extrabold text-[#111111]">Studio, AI Keys &amp; Backup Settings</h1>
+                <button
+                  type="button"
+                  onClick={() => saveSettings(true)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#111111] hover:text-[#E31E24] cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Restore Defaults
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="font-bold text-[#111111]">Default Font Size (7–24)</label>
+                  <input
+                    type="number"
+                    min={7}
+                    max={24}
+                    value={settings.defaultFontSize}
+                    onChange={(e) => setSettings({ ...settings, defaultFontSize: Number(e.target.value) })}
+                    className={`${AM_CLASSES.input} mt-1`}
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[#111111]">Default Font Family</label>
+                  <select
+                    value={settings.defaultFontFamily}
+                    onChange={(e) =>
+                      setSettings({ ...settings, defaultFontFamily: e.target.value as FontFamilyId })
+                    }
+                    className={`${AM_CLASSES.select} mt-1`}
+                  >
+                    <option value="times">Times New Roman / Serif</option>
+                    <option value="inter">Inter / Clean Sans</option>
+                    <option value="georgia">Georgia Serif</option>
+                    <option value="arial">Arial / Sans</option>
+                    <option value="mono">Monospace</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-[#111111]">Default Column Count</label>
+                  <select
+                    value={settings.defaultColumns}
+                    onChange={(e) =>
+                      setSettings({ ...settings, defaultColumns: Number(e.target.value) as 1 | 2 | 3 | 4 })
+                    }
+                    className={`${AM_CLASSES.select} mt-1`}
+                  >
+                    <option value={1}>1 Column</option>
+                    <option value={2}>2 Columns</option>
+                    <option value={3}>3 Columns</option>
+                    <option value={4}>4 Columns</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-[#111111]">Default PNG DPI</label>
+                  <select
+                    value={settings.defaultDpi}
+                    onChange={(e) =>
+                      setSettings({ ...settings, defaultDpi: Number(e.target.value) as 150 | 300 | 600 })
+                    }
+                    className={`${AM_CLASSES.select} mt-1`}
+                  >
+                    <option value={150}>150 DPI</option>
+                    <option value={300}>300 DPI (Default Print)</option>
+                    <option value={600}>600 DPI (Ultra-HD)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-[#111111]">AI Provider</label>
+                  <select
+                    value={settings.aiProvider}
+                    onChange={(e) =>
+                      setSettings({ ...settings, aiProvider: e.target.value as AppSettings['aiProvider'] })
+                    }
+                    className={`${AM_CLASSES.select} mt-1`}
+                  >
+                    <option value="auto">Auto (Configured BYOK Key)</option>
+                    <option value="firebase-ai">Firebase AI Logic (Spark Gemini Free Tier)</option>
+                    <option value="gemini">Google Gemini (BYOK Key)</option>
+                    <option value="openai">OpenAI / Compatible (BYOK Key)</option>
+                    <option value="anthropic">Anthropic Claude (BYOK Key)</option>
+                    <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-[#111111]">AI Model Override (Optional)</label>
+                  <input
+                    value={settings.aiModel}
+                    onChange={(e) => setSettings({ ...settings, aiModel: e.target.value })}
+                    placeholder="e.g., gemini-2.5-flash or gpt-4o-mini"
+                    className={`${AM_CLASSES.input} mt-1`}
+                  />
+                </div>
+              </div>
+
+              {/* BYOK Disclosure & Storage */}
+              <div className="p-4 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#111111] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#E31E24]" />
+                    Bring Your Own AI Key (Browser localStorage Only)
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                      hasByok ? 'bg-[#111111] text-white' : 'bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24]'
+                    }`}
+                  >
+                    {hasByok ? 'BYOK Key Saved Locally' : 'No Local BYOK Key'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#525252] leading-relaxed">
+                  <strong className="text-[#111111]">Privacy notice:</strong> Because Apna Micro runs on Firebase Spark without a paid backend proxy, BYOK API keys are stored strictly in this browser&apos;s <code>localStorage</code> and are <strong className="text-[#111111]">never saved to Cloud Firestore</strong>. Direct browser-to-AI requests use your own key inside your browser environment.
+                </p>
+                <input
+                  type="password"
+                  value={geminiKey}
+                  onChange={(e) => setGeminiKey(e.target.value)}
+                  placeholder="Set GEMINI_API_KEY (leave blank to keep existing)"
+                  className={AM_CLASSES.input}
+                />
+                <input
+                  type="password"
+                  value={openaiKey}
+                  onChange={(e) => setOpenaiKey(e.target.value)}
+                  placeholder="Set OPENAI_API_KEY (leave blank to keep existing)"
+                  className={AM_CLASSES.input}
+                />
+                <input
+                  type="password"
+                  value={anthropicKey}
+                  onChange={(e) => setAnthropicKey(e.target.value)}
+                  placeholder="Set ANTHROPIC_API_KEY (leave blank to keep existing)"
+                  className={AM_CLASSES.input}
+                />
+                <input
+                  type="url"
+                  value={ollamaUrl}
+                  onChange={(e) => setOllamaUrl(e.target.value)}
+                  placeholder="Optional local Ollama URL (e.g., http://127.0.0.1:11434)"
+                  className={AM_CLASSES.input}
+                />
+                {hasByok && (
+                  <button
+                    type="button"
+                    onClick={handleClearByokKeys}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#E31E24] text-[11px] font-bold hover:bg-[#FEE2E2] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Clear Saved API Keys from Browser
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => saveSettings(false)}
+                  className={`${AM_CLASSES.btnPrimary} px-5 py-2.5 text-xs`}
+                >
+                  Save Settings
+                </button>
+                <button
+                  type="button"
+                  disabled={testingAi}
+                  onClick={handleTestAiConnection}
+                  className={`${AM_CLASSES.btnRedOutline} px-4 py-2.5 text-xs`}
+                >
+                  {testingAi ? 'Testing AI...' : 'Test AI Connection'}
+                </button>
+              </div>
+
+              {aiTestResult && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold ${
+                    aiTestResult.ok
+                      ? 'bg-white text-[#111111] border border-[#111111]'
+                      : 'bg-[#FEF2F2] text-[#E31E24] border border-[#FECACA]'
+                  }`}
+                >
+                  {aiTestResult.message}
+                </div>
+              )}
+
+              {/* Portable Backup & SQLite Migration */}
+              <div className="p-4 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] space-y-3 text-xs">
+                <div>
+                  <div className="font-bold text-[#111111] flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-[#E31E24]" />
+                    Workspace Backup, Restore &amp; SQLite Migration (.json)
+                  </div>
+                  <p className="text-[11px] text-[#525252] mt-0.5">
+                    Download all projects, Q&amp;As, and embedded diagrams as a portable JSON backup, or import a backup (including <code>data/sqlite_migration_backup.json</code> exported from legacy SQLite).
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadBackupJson}
+                    className={`${AM_CLASSES.btnBlack} px-3.5 py-2 text-xs`}
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Backup (.json)
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D4D4D4] bg-white text-[#111111] font-bold cursor-pointer hover:border-[#111111]">
+                    <Upload className="w-3.5 h-3.5 text-[#E31E24]" /> Import / Restore Backup
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleImportBackupJson(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Spark Architecture Status */}
+              <div className="p-4 rounded-xl bg-[#111111] text-white text-[11px] space-y-1">
+                <div className="font-bold text-white flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#E31E24]" /> Firebase Spark Free Architecture Status
+                </div>
+                <div className="text-neutral-300">Account: {user ? `${user.email} (Authenticated)` : 'Local Offline Mode (IndexedDB)'}</div>
+                <div className="text-neutral-300">Database Mode: {dataSource === 'firestore' ? 'Cloud Firestore + Offline Persistence' : 'Browser IndexedDB'}</div>
+                <div className="text-neutral-300">PDF / PNG / OCR Engines: 100% Client-Side (pdf-lib, pdfjs-dist, jszip, tesseract.js)</div>
+              </div>
+            </section>
+          )}
         </main>
 
-        <footer className="border-t border-slate-200 bg-white px-4 sm:px-6 lg:px-8 py-5 mt-6">
+        <footer className="border-t border-[#E5E5E5] bg-white px-4 sm:px-6 lg:px-8 py-5 mt-6">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div>
-              <p className="text-xs font-bold text-slate-900">
-                Apna Micro <span className="text-blue-700">· Bade Answers, Chhote Notes. Apna Micro!</span>
-              </p>
-              <p className="text-[11px] text-slate-600 mt-0.5">
-                AI-powered 1–4 column A4 Micro Notes Studio · Vector PDF &amp; Ultra-HD PNG Export
+            <div className="space-y-1">
+              <BrandMark variant="horizontal" compact />
+              <p className="text-[11px] text-[#525252]">
+                1–4 column A4 Micro Notes Studio · Vector PDF &amp; Ultra-HD PNG Export
               </p>
             </div>
-            <nav aria-label="Footer links" className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-slate-700">
-              <Link href="/features" className="hover:text-blue-700 py-1">
+            <nav aria-label="Footer links" className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-[#111111]">
+              <Link href="/features/" className="hover:text-[#E31E24] py-1">
                 Features
               </Link>
-              <Link href="/about" className="hover:text-blue-700 py-1">
+              <Link href="/about/" className="hover:text-[#E31E24] py-1">
                 About
               </Link>
-              <Link href="/contact" className="hover:text-blue-700 py-1">
+              <Link href="/contact/" className="hover:text-[#E31E24] py-1">
                 Contact
+              </Link>
+              <Link href="/login/" className="hover:text-[#E31E24] py-1">
+                Sign In
+              </Link>
+              <Link href="/register/" className="hover:text-[#E31E24] py-1">
+                Register
               </Link>
             </nav>
           </div>
         </footer>
       </div>
 
+      {/* AUTH MODAL */}
+      {authModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="max-w-md w-full max-h-[90dvh] overflow-y-auto relative">
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(false)}
+              aria-label="Close sign in dialog"
+              className="absolute top-3 right-3 z-10 p-2 rounded-lg text-[#525252] hover:text-[#E31E24] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <AuthPanel
+              compact
+              onSuccess={() => setAuthModalOpen(false)}
+              onContinueOffline={() => setAuthModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
       {/* QUICK ACTION MODAL */}
       {modalMode && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">
-                {modalMode === 'create' && 'Create New Micro Notes'}
-                {modalMode === 'pdf' && 'Import PDF (Vector or Scanned OCR)'}
-                {modalMode === 'images' && 'Import Images (Batch OCR)'}
-                {modalMode === 'paste-q' && 'Paste Examination Questions'}
-                {modalMode === 'paste-a' && 'Paste Existing Answers / Q&A'}
-              </h2>
+          <div className="bg-white border border-[#E5E5E5] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-[#E5E5E5] pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <BrandMark variant="symbol" compact />
+                <h2 className="text-base font-extrabold text-[#111111] truncate">
+                  {modalMode === 'create' && 'Create New Micro Notes'}
+                  {modalMode === 'pdf' && 'Import PDF (Browser Text + OCR)'}
+                  {modalMode === 'images' && 'Import Images (Browser OCR)'}
+                  {modalMode === 'paste-q' && 'Paste Examination Questions'}
+                  {modalMode === 'paste-a' && 'Paste Existing Answers / Q&A'}
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalMode(null)}
                 aria-label="Close modal"
-                className="p-2 text-slate-600 hover:text-slate-900 rounded-lg"
+                className="p-2 text-[#525252] hover:text-[#E31E24] rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1291,22 +1756,22 @@ export function DashboardClient({
 
             <div className="space-y-3 text-sm sm:text-xs">
               <div>
-                <label className="font-semibold text-slate-700">Project Title</label>
+                <label className="font-bold text-[#111111]">Project Title</label>
                 <input
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="e.g., PCAC4002 Cloud & Application Development"
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl"
+                  className={`${AM_CLASSES.input} mt-1`}
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Template</label>
+                <label className="font-bold text-[#111111]">Template</label>
                 <select
                   value={newTemplateId}
                   onChange={(e) => setNewTemplateId(e.target.value)}
-                  className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                  className={`${AM_CLASSES.select} mt-1`}
                 >
-                  {initialTemplates.map((t) => (
+                  {templates.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name} ({t.previewBadge})
                     </option>
@@ -1317,17 +1782,18 @@ export function DashboardClient({
               {modalMode === 'create' && (
                 <>
                   <div>
-                    <label className="font-semibold text-slate-700">Subject (Optional)</label>
+                    <label className="font-bold text-[#111111]">Subject (Optional)</label>
                     <input
                       value={newSubject}
                       onChange={(e) => setNewSubject(e.target.value)}
                       placeholder="e.g., Semester 7 · Engineering"
-                      className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl"
+                      className={`${AM_CLASSES.input} mt-1`}
                     />
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleCreateProject()}
-                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                    className={`${AM_CLASSES.btnPrimary} w-full py-2.5 text-xs`}
                   >
                     Open A4 Studio
                   </button>
@@ -1335,26 +1801,39 @@ export function DashboardClient({
               )}
 
               {(modalMode === 'pdf' || modalMode === 'images') && (
-                <div>
-                  <label className="font-semibold text-slate-700">OCR Language (for scanned pages)</label>
-                  <select
-                    value={ocrLang}
-                    onChange={(e) => setOcrLang(e.target.value as 'eng+hin' | 'eng' | 'hin')}
-                    className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                  >
-                    <option value="eng+hin">English + Hindi (Auto Bilingual)</option>
-                    <option value="eng">English Only (Fastest)</option>
-                    <option value="hin">Hindi (Devanagari)</option>
-                  </select>
+                <div className="space-y-2">
+                  <div>
+                    <label className="font-bold text-[#111111]">Browser OCR Language</label>
+                    <select
+                      value={ocrLang}
+                      onChange={(e) => setOcrLang(e.target.value as 'eng+hin' | 'eng' | 'hin')}
+                      className={`${AM_CLASSES.select} mt-1`}
+                    >
+                      <option value="eng+hin">English + Hindi (Bilingual)</option>
+                      <option value="eng">English Only (Fastest)</option>
+                      <option value="hin">Hindi (Devanagari)</option>
+                    </select>
+                  </div>
+                  {modalMode === 'pdf' && (
+                    <label className="flex items-center gap-2 text-xs text-[#111111]">
+                      <input
+                        type="checkbox"
+                        checked={enableScannedOcr}
+                        onChange={(e) => setEnableScannedOcr(e.target.checked)}
+                        className="accent-[#E31E24]"
+                      />
+                      Run local browser OCR on scanned pages (downloads Tesseract language pack locally; documents stay in your browser)
+                    </label>
+                  )}
                 </div>
               )}
 
               {modalMode === 'pdf' && (
-                <label className="block p-6 border-2 border-dashed border-blue-300 rounded-2xl text-center cursor-pointer hover:bg-blue-50/50">
-                  <Upload className="w-7 h-7 text-blue-600 mx-auto mb-2" />
-                  <div className="font-bold text-slate-800">Click to select a PDF file</div>
-                  <div className="text-[11px] text-slate-500 mt-1">
-                    Supports text question banks and scanned multi-column answer PDFs (up to 50 MB)
+                <label className="block p-6 border-2 border-dashed border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2]/40 rounded-2xl text-center cursor-pointer transition-colors">
+                  <Upload className="w-7 h-7 text-[#E31E24] mx-auto mb-2" />
+                  <div className="font-bold text-[#111111]">Click to select a PDF file</div>
+                  <div className="text-[11px] text-[#525252] mt-1">
+                    Processed locally in your browser (up to 50 MB; scanned OCR capped at 15 pages)
                   </div>
                   <input
                     type="file"
@@ -1369,10 +1848,10 @@ export function DashboardClient({
               )}
 
               {modalMode === 'images' && (
-                <label className="block p-6 border-2 border-dashed border-blue-300 rounded-2xl text-center cursor-pointer hover:bg-blue-50/50">
-                  <ImageIcon className="w-7 h-7 text-blue-600 mx-auto mb-2" />
-                  <div className="font-bold text-slate-800">Select one or more page images</div>
-                  <div className="text-[11px] text-slate-500 mt-1">PNG, JPG, WEBP, TIFF supported</div>
+                <label className="block p-6 border-2 border-dashed border-[#D4D4D4] hover:border-[#E31E24] hover:bg-[#FEF2F2]/40 rounded-2xl text-center cursor-pointer transition-colors">
+                  <ImageIcon className="w-7 h-7 text-[#E31E24] mx-auto mb-2" />
+                  <div className="font-bold text-[#111111]">Select one or more page images</div>
+                  <div className="text-[11px] text-[#525252] mt-1">PNG, JPG, WEBP, TIFF supported locally</div>
                   <input
                     type="file"
                     accept="image/*"
@@ -1388,11 +1867,11 @@ export function DashboardClient({
               {(modalMode === 'paste-q' || modalMode === 'paste-a') && (
                 <>
                   <div>
-                    <label className="font-semibold text-slate-700">Default Marks</label>
+                    <label className="font-bold text-[#111111]">Default Marks</label>
                     <select
                       value={defaultMarks}
                       onChange={(e) => setDefaultMarks(Number(e.target.value))}
-                      className="w-full mt-1 px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                      className={`${AM_CLASSES.select} mt-1`}
                     >
                       {[2, 4, 6, 8, 16].map((m) => (
                         <option key={m} value={m}>
@@ -1402,7 +1881,7 @@ export function DashboardClient({
                     </select>
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-700">
+                    <label className="font-bold text-[#111111]">
                       {modalMode === 'paste-q' ? 'Paste Questions (one per line or numbered)' : 'Paste Questions & Answers'}
                     </label>
                     <textarea
@@ -1414,14 +1893,15 @@ export function DashboardClient({
                           ? '1. Explain regenerative braking of a DC motor.\n2. Explain dynamic braking of a DC motor.'
                           : 'Question 1:\nExplain regenerative braking...\nAnswer:\n1. Introduction\n...'
                       }
-                      className="w-full mt-1 p-3 border border-slate-300 rounded-xl font-mono"
+                      className={`${AM_CLASSES.input} mt-1 p-3 font-mono`}
                     />
                   </div>
                   <button
+                    type="button"
                     onClick={() => handlePasteImport(modalMode === 'paste-q' ? 'questions' : 'qa')}
-                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                    className={`${AM_CLASSES.btnPrimary} w-full py-2.5 text-xs`}
                   >
-                    Parse & Open A4 Studio
+                    Parse &amp; Open A4 Studio
                   </button>
                 </>
               )}

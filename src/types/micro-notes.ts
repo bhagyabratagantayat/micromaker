@@ -160,7 +160,7 @@ export interface AppSettings {
   defaultDpi: 150 | 300 | 600;
   pdfQuality: 'print' | 'standard';
   pngQuality: 'lossless' | 'standard';
-  aiProvider: 'auto' | 'gemini' | 'openai' | 'anthropic' | 'ollama';
+  aiProvider: 'auto' | 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'firebase-ai';
   aiModel: string;
   aiApiKeyConfigured?: boolean;
   theme: 'blue-white' | 'high-contrast';

@@ -1,8 +1,5 @@
 import { DashboardClient } from '@/components/DashboardClient';
-import { getAppSettings, listExports, listProjects, listTemplates } from '@/lib/db';
 import { buildPublicMetadata, SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from '@/lib/seo';
-
-export const dynamic = 'force-dynamic';
 
 export const metadata = buildPublicMetadata({
   title: 'Apna Micro – AI Micro Notes Maker | Create A4 Study Notes',
@@ -12,18 +9,13 @@ export const metadata = buildPublicMetadata({
 });
 
 export default function HomePage() {
-  const projects = listProjects();
-  const templates = listTemplates();
-  const exportsList = listExports();
-  const settings = getAppSettings();
-
   const structuredData = [
     {
       '@context': 'https://schema.org',
       '@type': 'WebSite',
       name: SITE_NAME,
       alternateName: SITE_TAGLINE,
-      url: SITE_URL,
+      url: `${SITE_URL}/`,
       description: SITE_DESCRIPTION,
     },
     {
@@ -32,13 +24,13 @@ export default function HomePage() {
       name: SITE_NAME,
       applicationCategory: 'EducationalApplication',
       operatingSystem: 'Web',
-      url: SITE_URL,
+      url: `${SITE_URL}/`,
       description: SITE_DESCRIPTION,
       featureList: [
         '1 to 4 column A4 layout engine',
         'AI question-to-answer generation and multi-answer consolidation',
-        'Vector PDF and bilingual English/Hindi OCR import',
-        'Vector PDF export and 150/300/600 DPI PNG rendering',
+        'Browser PDF text extraction and English/Hindi OCR',
+        'Client-side selectable-text A4 PDF export and 300/600 DPI PNG rendering',
       ],
     },
   ];
@@ -49,12 +41,7 @@ export default function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
       />
-      <DashboardClient
-        initialProjects={projects}
-        initialTemplates={templates}
-        initialExports={exportsList}
-        initialSettings={settings}
-      />
+      <DashboardClient />
     </>
   );
 }

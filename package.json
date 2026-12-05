@@ -11,13 +11,20 @@
     "test:4col": "tsx tests/test_four_column_engine.ts"
   },
   "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
     "better-sqlite3": "^11.8.1",
+    "firebase": "^13.4.0",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.475.0",
     "mysql2": "^3.12.0",
     "next": "^15.2.4",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "puppeteer-core": "^26.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "regenerator-runtime": "^0.14.1",
+    "tesseract.js": "^7.0.0",
     "uuid": "^11.1.0",
     "zod": "^4.6.7"
   },

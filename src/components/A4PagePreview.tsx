@@ -87,8 +87,8 @@ export function A4PagePreview({
   const baseWidthPx = ps.widthMm * MM_TO_PX;
   const baseHeightPx = ps.heightMm * MM_TO_PX;
   const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
-  const dividerColor = ps.printMonochrome ? '#262626' : '#94a3b8';
-  const borderNeutral = ps.printMonochrome ? '#262626' : '#cbd5e1';
+  const dividerColor = ps.printMonochrome ? '#262626' : '#A3A3A3';
+  const borderNeutral = ps.printMonochrome ? '#262626' : '#D4D4D4';
   const headerFont = resolveFontCss(project.textStyle.fontFamily);
 
   const renderBlock = (block: LayoutBlock, insideGroupedSection: boolean) => {
@@ -115,9 +115,9 @@ export function A4PagePreview({
       overflowWrap: 'anywhere',
       wordBreak: 'normal',
       cursor: isSelected && onDragEntryOffset ? 'move' : onSelectEntry ? 'pointer' : 'default',
-      // Only outline individual blocks in legacy ungrouped flow mode; never draw blue boxes across monochrome sections
-      outline: !insideGroupedSection && isSelected ? '1px dashed #525252' : undefined,
-      outlineOffset: !insideGroupedSection && isSelected ? '1px' : undefined,
+      // Only outline individual blocks in legacy ungrouped flow mode using red editing indicator
+      outline: !insideGroupedSection && isSelected ? '1.5px dashed #E31E24' : undefined,
+      outlineOffset: !insideGroupedSection && isSelected ? '1.5px' : undefined,
     };
 
     const dragProps = insideGroupedSection
@@ -327,11 +327,11 @@ export function A4PagePreview({
           if (firstStyle) startBlockDrag(ev, group.entryId, firstStyle.offsetX, firstStyle.offsetY);
         }}
         style={{
-          borderTop: gIdx > 0 ? `0.75px solid ${ps.printMonochrome ? '#171717' : '#94a3b8'}` : undefined,
+          borderTop: gIdx > 0 ? `0.75px solid ${ps.printMonochrome ? '#171717' : '#A3A3A3'}` : undefined,
           paddingTop: gIdx > 0 ? '4px' : undefined,
           marginBottom: gIdx < totalGroups - 1 ? `${ps.questionSpacingPx ?? 6}px` : undefined,
-          outline: isSelected ? '1px dashed #525252' : undefined,
-          outlineOffset: isSelected ? '1px' : undefined,
+          outline: isSelected ? '1.5px dashed #E31E24' : undefined,
+          outlineOffset: isSelected ? '1.5px' : undefined,
           cursor: isSelected && onDragEntryOffset ? 'move' : onSelectEntry ? 'pointer' : 'default',
         }}
       >
