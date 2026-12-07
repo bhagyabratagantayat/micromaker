@@ -1,8 +1,8 @@
 node_modules/
 .next/
 out/
-data/
-storage/
+/data/
+/storage/
 .env
 .env.local
 *.db
