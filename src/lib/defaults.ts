@@ -6,7 +6,7 @@ export const DEFAULT_PAGE_SETTINGS: PageSettings = {
   heightMm: 297,
   orientation: 'portrait',
   columns: 4,
-  layoutMode: 'multi-page',
+  layoutMode: 'full-fill',
   packShortQuestions: true,
   maxQuestionsPerColumn: 0,
   minFontSizePt: 5,
@@ -73,7 +73,7 @@ export const BUILTIN_TEMPLATES: TemplateConfig[] = [
     previewBadge: 'Reference 4-Col · 7pt',
     pageSettings: {
       columns: 4,
-      layoutMode: 'multi-page',
+      layoutMode: 'full-fill',
       packShortQuestions: true,
       maxQuestionsPerColumn: 0,
       minFontSizePt: 5,
@@ -112,7 +112,7 @@ export const BUILTIN_TEMPLATES: TemplateConfig[] = [
     previewBadge: '4 Col · 5.5pt Tight',
     pageSettings: {
       columns: 4,
-      layoutMode: 'multi-page',
+      layoutMode: 'full-fill',
       packShortQuestions: true,
       maxQuestionsPerColumn: 0,
       minFontSizePt: 3,
@@ -152,7 +152,7 @@ export const BUILTIN_TEMPLATES: TemplateConfig[] = [
     previewBadge: '4 Col · 8.5pt B&W',
     pageSettings: {
       columns: 4,
-      layoutMode: 'multi-page',
+      layoutMode: 'full-fill',
       packShortQuestions: true,
       maxQuestionsPerColumn: 0,
       columnGapMm: 3,
@@ -184,7 +184,7 @@ export const BUILTIN_TEMPLATES: TemplateConfig[] = [
     previewBadge: '4 Col · 8pt B&W',
     pageSettings: {
       columns: 4,
-      layoutMode: 'multi-page',
+      layoutMode: 'full-fill',
       packShortQuestions: true,
       maxQuestionsPerColumn: 0,
       columnGapMm: 2.5,
@@ -215,7 +215,7 @@ export const BUILTIN_TEMPLATES: TemplateConfig[] = [
     previewBadge: '4 Col · Multi',
     pageSettings: {
       columns: 4,
-      layoutMode: 'multi-page',
+      layoutMode: 'full-fill',
       packShortQuestions: true,
       maxQuestionsPerColumn: 0,
       columnGapMm: 3,

@@ -126,15 +126,15 @@ export function resolveFontCss(family: FontFamilyId): string {
 export function getCharWidthFactor(family: FontFamilyId, isUppercase = false): number {
   const base =
     family === 'times'
-      ? 0.432
+      ? 0.412
       : family === 'georgia'
-        ? 0.46
+        ? 0.442
         : family === 'mono'
-          ? 0.58
+          ? 0.565
           : family === 'arial'
-            ? 0.475
-            : 0.475;
-  return isUppercase ? base * 1.24 : base;
+            ? 0.455
+            : 0.455;
+  return isUppercase ? base * 1.21 : base;
 }
 
 export function normalizeMicroText(raw: string): string {
@@ -194,7 +194,7 @@ function computeCharsPerLine(
     fontPx * getCharWidthFactor(fontFamily, isUppercase) * (isBold ? 1.04 : 1.0) +
       Math.max(-0.25, Math.min(3, letterSpacingPx))
   );
-  const safeWidth = Math.max(20, availWidthPx * 0.96);
+  const safeWidth = Math.max(20, availWidthPx * 0.975);
   return Math.max(6, Math.floor(safeWidth / avgCharPx));
 }
 
@@ -368,7 +368,7 @@ export function entryToBlocks(
         );
         const hPx = noGap
           ? hLines * lineBox
-          : hLines * lineBox + Math.max(1, style.paragraphSpacing) + style.marginPx * 2 + style.paddingPx * 2 + 2;
+          : hLines * lineBox + Math.max(0.5, style.paragraphSpacing) + style.marginPx * 2 + style.paddingPx * 2 + 1;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -376,7 +376,7 @@ export function entryToBlocks(
           kind: 'section-heading',
           text: cleanHeading,
           style,
-          estimatedHeightPx: Math.ceil(hPx),
+          estimatedHeightPx: Math.round(hPx * 10) / 10,
         });
       } else if (isFormulaLine(rawLine)) {
         const cleanFormula = normalizeMicroText(rawLine);
@@ -412,7 +412,7 @@ export function entryToBlocks(
         );
         const iPx = noGap
           ? iLines * lineBox
-          : iLines * lineBox + Math.max(0.25, style.paragraphSpacing * 0.3) + style.paddingPx * 2 + style.marginPx * 2;
+          : iLines * lineBox + Math.max(0.2, style.paragraphSpacing * 0.3) + style.paddingPx * 2 + style.marginPx * 2;
         blocks.push({
           id: `${entry.id}-b-${idx}`,
           entryId: entry.id,
@@ -420,7 +420,7 @@ export function entryToBlocks(
           kind: 'list-item',
           text: cleanItem,
           style,
-          estimatedHeightPx: Math.ceil(iPx),
+          estimatedHeightPx: Math.round(iPx * 10) / 10,
         });
       } else {
         const cleanPara = normalizeMicroText(rawLine);
@@ -442,7 +442,7 @@ export function entryToBlocks(
           kind: 'paragraph',
           text: cleanPara,
           style,
-          estimatedHeightPx: Math.ceil(pPx),
+          estimatedHeightPx: Math.round(pPx * 10) / 10,
         });
       }
     }
@@ -513,12 +513,12 @@ function splitBlockForHeight(
       : s.paragraphSpacing;
   const chromePx = gapPx + s.paddingPx * 2 + s.marginPx * 2;
   const maxLines = Math.floor((maxHeightPx - chromePx) / lineBox);
-  if (maxLines < (s.paragraphSpacing === 0 ? 1 : 2)) {
+  if (maxLines < 1) {
     return { fit: null, rest: block };
   }
 
   const words = block.text.split(/\s+/).filter(Boolean);
-  if (words.length < 6) {
+  if (words.length < 3) {
     return { fit: null, rest: block };
   }
 
@@ -559,8 +559,8 @@ function splitBlockForHeight(
     splitIdx = i + 1;
   }
 
-  if (splitIdx <= 2 || splitIdx >= words.length - 1) {
-    if (splitIdx <= 2) return { fit: null, rest: block };
+  if (splitIdx < 1 || splitIdx >= words.length - 1) {
+    if (splitIdx < 1) return { fit: null, rest: block };
     return { fit: block, rest: null };
   }
 
@@ -619,7 +619,7 @@ export function computeColumnSpaceBudget(project: Project, entryId?: string): {
   const columnsCount = Math.min(6, Math.max(1, ps.columns));
   const columnWidthMm = (contentWidthMm - (columnsCount - 1) * ps.columnGapMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.99 : 0.982);
+  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.97 : 0.94);
 
   const entry = entryId ? (project.entries ?? []).find((e) => e.id === entryId) : undefined;
   const style = mergeEffectiveStyle(
@@ -698,7 +698,7 @@ export function paginateProject(project: Project): LayoutResult {
   const gapTotalMm = (columnsCount - 1) * ps.columnGapMm;
   const columnWidthMm = (contentWidthMm - gapTotalMm) / columnsCount;
   const columnWidthPx = columnWidthMm * MM_TO_PX;
-  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.99 : 0.982);
+  const columnHeightPx = contentHeightMm * MM_TO_PX * (ps.removeLineSpace ? 0.97 : 0.94);
 
   const createPage = (pageNumber: number): PackedPage => ({
     pageNumber,
@@ -935,15 +935,16 @@ export function paginateProject(project: Project): LayoutResult {
       const baseUsed = activeCol.usedHeightPx + (activeCol.questionGroups.length > 0 && currentSliceBlocks.length === 0 ? questionGapPx : 0);
       const colRemaining = columnHeightPx - baseUsed - currentSliceHeight;
 
-      // Prevent orphaned headings at bottom of column
+      // Prevent orphaned headings only in standard modes; Full-Fill packs right down to bottom line
       const nextB = blockQueue[0];
       let neededWithOrphanGuard = b.estimatedHeightPx;
       if (
+        !isFullFill &&
         (b.kind === 'question-header' || b.kind === 'section-heading') &&
         nextB &&
         nextB.entryId === b.entryId
       ) {
-        neededWithOrphanGuard += Math.min(nextB.estimatedHeightPx, 28);
+        neededWithOrphanGuard += Math.min(nextB.estimatedHeightPx, 24);
       }
 
       if (neededWithOrphanGuard <= colRemaining) {

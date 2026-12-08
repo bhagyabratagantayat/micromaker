@@ -61,10 +61,41 @@ function hexToRgb(hex: string) {
   return rgb(0, 0, 0);
 }
 
+function normalizePdfCharacters(text: string): string {
+  return text
+    .replace(/[\u00A0\u2007\u202F]/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u2010\u2011\u2012\u2212]/g, '-')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/↔/g, '<->')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/≈/g, '~')
+    .replace(/≠/g, '!=')
+    .replace(/⁻¹/g, '^-1')
+    .replace(/⁻²/g, '^-2')
+    .replace(/⁻³/g, '^-3')
+    .replace(/⁰/g, '^0')
+    .replace(/¹/g, '^1')
+    .replace(/⁴/g, '^4')
+    .replace(/⁵/g, '^5')
+    .replace(/⁶/g, '^6')
+    .replace(/⁷/g, '^7')
+    .replace(/⁸/g, '^8')
+    .replace(/⁹/g, '^9')
+    .replace(/′/g, "'")
+    .replace(/″/g, '"');
+}
+
 function isPureWinAnsi(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code > 0xff && ![0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x20ac].includes(code)) {
+  const normalized = normalizePdfCharacters(text);
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (
+      code > 0xff &&
+      ![0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x20ac, 0x2122].includes(code)
+    ) {
       return false;
     }
   }
@@ -120,9 +151,10 @@ function wrapTextToWidth(
   italic: boolean,
   fonts: LoadedFontBundle
 ): string[] {
+  const cleanText = normalizePdfCharacters(text);
   const safeMax = Math.max(20, maxWidthPt);
   const out: string[] = [];
-  for (const para of text.split('\n')) {
+  for (const para of cleanText.split('\n')) {
     const trimmed = para.trim();
     if (!trimmed) {
       out.push('');
@@ -251,7 +283,7 @@ function drawSafeLine(
   availWidthPt: number,
   underline = false
 ) {
-  const safeText = text.replace(/\t+/g, ' ');
+  const safeText = normalizePdfCharacters(text).replace(/\t+/g, ' ');
   let drawX = x;
   const w = safeMeasure(font, safeText, size);
   if (align === 'center') {
@@ -327,9 +359,9 @@ export async function generateClientVectorPdf(
     needsDevanagari ? fetchFontBytes('/fonts/NotoSansDevanagari-Regular.ttf') : Promise.resolve(null),
   ]);
 
-  const notoSerif = serifBytes ? await pdfDoc.embedFont(serifBytes, { subset: true }).catch(() => null) : null;
-  const notoSans = sansBytes ? await pdfDoc.embedFont(sansBytes, { subset: true }).catch(() => null) : null;
-  const notoDevanagari = devBytes ? await pdfDoc.embedFont(devBytes, { subset: true }).catch(() => null) : null;
+  const notoSerif = serifBytes ? await pdfDoc.embedFont(serifBytes, { subset: false }).catch(() => null) : null;
+  const notoSans = sansBytes ? await pdfDoc.embedFont(sansBytes, { subset: false }).catch(() => null) : null;
+  const notoDevanagari = devBytes ? await pdfDoc.embedFont(devBytes, { subset: false }).catch(() => null) : null;
 
   const fonts: LoadedFontBundle = {
     stdSerif,
@@ -524,20 +556,22 @@ export async function generateClientVectorPdf(
     const rightX = outerMarginPt + slotW + centerGutterPt + (slotW - drawnW) / 2;
     const cutX = landW / 2;
 
-    const srcPages = pdfDoc.getPages();
-    for (let idx = 0; idx < srcPages.length; idx += 2) {
+    const srcDocBytes = finalPdfBytes;
+    const embeddedPortraitPages = await outDoc.embedPdf(
+      srcDocBytes,
+      Array.from({ length: pdfDoc.getPageCount() }, (_, i) => i)
+    );
+    for (let idx = 0; idx < embeddedPortraitPages.length; idx += 2) {
       const sheet = outDoc.addPage([landW, landH]);
-      const [embeddedLeft] = await outDoc.embedPages([srcPages[idx]]);
-      sheet.drawPage(embeddedLeft, {
+      sheet.drawPage(embeddedPortraitPages[idx], {
         x: leftX,
         y: drawY,
         xScale: scale,
         yScale: scale,
       });
 
-      if (idx + 1 < srcPages.length) {
-        const [embeddedRight] = await outDoc.embedPages([srcPages[idx + 1]]);
-        sheet.drawPage(embeddedRight, {
+      if (idx + 1 < embeddedPortraitPages.length) {
+        sheet.drawPage(embeddedPortraitPages[idx + 1], {
           x: rightX,
           y: drawY,
           xScale: scale,
