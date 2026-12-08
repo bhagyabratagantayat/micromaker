@@ -148,14 +148,26 @@ export function parseExtractedDocument(
 
   const marksHeaderRe = /^(?:part\s+[a-z]\s*[-–:]?\s*)?(\d{1,2})\s*marks?\s*(?:questions?|section)?\b/i;
   const moduleHeaderRe = /^(?:module|unit)\s+[ivx0-9]+\b.*/i;
-  const questionStartRe = /^(?:Q\.?\s*(\d{1,3})\s*[.:)\-]?|(\d{1,3})\.\s+)(.+)$/i;
+  const explicitQuestionRe = /^(?:Q\.?\s*(\d{1,3})\s*[.:)\-]?|Question\s+(\d{1,3})\s*[.:)\-]?)\s*(.+)$/i;
+  const numericQuestionRe = /^(\d{1,3})\.\s+(.+)$/i;
   const answerMarkerRe = /^answers?\s*[:\-]?\s*(.*)$/i;
+
+  // If document uses explicit Q1./Q2./Question 1 markers, never treat numbered answer sections (e.g. "1. INTRODUCTION...") as new questions.
+  const hasExplicitQMarkers = allLines.some(({ line }) => explicitQuestionRe.test(line));
+  const sectionWordRe =
+    /^(?:[A-Z0-9\s\-–/&]{3,}|introduction|definition|principle|working|components|architecture|advantages?|disadvantages?|limitations?|applications?|examples?|comparison|conclusion|summary|overview|types|steps|key\s+points)\b/;
 
   for (let i = 0; i < allLines.length; i++) {
     const { line, confidence } = allLines[i];
 
     // Subject line (e.g. "PCAC4002 – Cloud and Application Development")
-    if (i < 3 && !detectedSubject && !questionStartRe.test(line) && !marksHeaderRe.test(line)) {
+    if (
+      i < 3 &&
+      !detectedSubject &&
+      !explicitQuestionRe.test(line) &&
+      !numericQuestionRe.test(line) &&
+      !marksHeaderRe.test(line)
+    ) {
       detectedSubject = line;
       continue;
     }
@@ -171,30 +183,33 @@ export function parseExtractedDocument(
       continue;
     }
 
-    const qMatch = line.match(questionStartRe);
-    // Avoid matching numbered answer sub-sections like "1. Introduction" when inside an answer
+    const explicitMatch = line.match(explicitQuestionRe);
+    const numericMatch = !hasExplicitQMarkers ? line.match(numericQuestionRe) : null;
     const looksLikeAnswerSubheading =
       readingAnswer &&
-      line.length < 45 &&
-      !/\?$/.test(line) &&
-      !/^(explain|describe|differentiate|compare|what|write|list|state|define|discuss|derive)/i.test(
-        (qMatch?.[3] ?? '').trim()
-      );
+      numericMatch !== null &&
+      (sectionWordRe.test((numericMatch[2] || '').trim()) ||
+        (line.length < 55 &&
+          !/\?$/.test(line) &&
+          !/^(explain|describe|differentiate|compare|what|write|list|state|define|discuss|derive)/i.test(
+            (numericMatch[2] || '').trim()
+          )));
 
-    if (qMatch && !looksLikeAnswerSubheading) {
+    const qNum = explicitMatch ? explicitMatch[1] || explicitMatch[2] : numericMatch && !looksLikeAnswerSubheading ? numericMatch[1] : null;
+    let qBody = explicitMatch ? (explicitMatch[3] || '').trim() : numericMatch && !looksLikeAnswerSubheading ? (numericMatch[2] || '').trim() : '';
+
+    if (qNum && qBody) {
       if (activeItem) {
         activeItem.answerRaw = activeItem.answerRaw.trim();
         activeItem.answerFormatted = formatRawAnswerForNotes(activeItem.answerRaw);
         items.push(activeItem);
       }
-      const qNum = qMatch[1] || qMatch[2];
-      let qBody = (qMatch[3] || '').trim();
 
-      // Check inline marks like "(16 Marks)" or "[8 Marks]"
+      // Check inline marks like "(16 Marks)", "[8 Marks]", or "Marks: 16"
       let inlineMarks = currentMarks;
-      const inlineMarksMatch = qBody.match(/[\[(]\s*(\d{1,2})\s*marks?\s*[\])]/i);
+      const inlineMarksMatch = qBody.match(/(?:[\[(]\s*(\d{1,2})\s*marks?\s*[\])]|\bmarks?\s*:\s*(\d{1,2}))\s*$/i);
       if (inlineMarksMatch) {
-        inlineMarks = Number(inlineMarksMatch[1]);
+        inlineMarks = Number(inlineMarksMatch[1] || inlineMarksMatch[2]) || inlineMarks;
         qBody = qBody.replace(inlineMarksMatch[0], '').trim();
       }
 
@@ -216,6 +231,12 @@ export function parseExtractedDocument(
     }
 
     if (activeItem) {
+      const standaloneMarks = !readingAnswer ? line.match(/^marks?\s*:\s*(\d{1,2})\b/i) : null;
+      if (standaloneMarks) {
+        activeItem.marks = Number(standaloneMarks[1]) || activeItem.marks;
+        continue;
+      }
+
       const ansMatch = line.match(answerMarkerRe);
       if (ansMatch && !readingAnswer) {
         readingAnswer = true;
@@ -223,12 +244,23 @@ export function parseExtractedDocument(
         continue;
       }
 
+      if (!readingAnswer && hasExplicitQMarkers && (/^\d{1,2}\.\s+[A-Za-z]/.test(line) || /^(?:[a-z]\)|[•\-*])\s+/i.test(line))) {
+        readingAnswer = true;
+      }
+
       if (readingAnswer) {
         activeItem.answerRaw += line + '\n';
       } else {
-        // Continuation line of a multi-line question text (until Answer: or next question)
-        activeItem.questionText = `${activeItem.questionText} ${line}`.trim();
-        activeItem.title = deriveTitleFromQuestion(activeItem.questionText);
+        const inlineLineMarks = line.match(/\bmarks?\s*:\s*(\d{1,2})\s*$/i);
+        let qCont = line;
+        if (inlineLineMarks) {
+          activeItem.marks = Number(inlineLineMarks[1]) || activeItem.marks;
+          qCont = line.replace(inlineLineMarks[0], '').trim();
+        }
+        if (qCont) {
+          activeItem.questionText = `${activeItem.questionText} ${qCont}`.trim();
+          activeItem.title = deriveTitleFromQuestion(activeItem.questionText);
+        }
       }
     }
   }
