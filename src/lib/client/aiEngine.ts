@@ -7,7 +7,7 @@ import { getByokSecrets } from '@/lib/storage/indexedDbRepo';
 import { AppSettings, Project, QAEntry } from '@/types/micro-notes';
 
 export interface ClientAiResult {
-  mode: 'generate' | 'convert' | 'combine';
+  mode: 'generate' | 'convert' | 'combine' | 'condense';
   provider: string;
   usedExternalLLM: boolean;
   answerFormatted: string;
@@ -50,13 +50,128 @@ function formatHttpError(provider: string, status: number, body: string): Error 
   return new Error(`${provider} API error (${status}): ${body.slice(0, 160)}`);
 }
 
+function getAiProxyBase(): string {
+  const configured = process.env.NEXT_PUBLIC_AI_PROXY_URL?.trim() || '';
+  return configured.replace(/\/+$/, '');
+}
+
+interface PlatformGroqPayload {
+  mode: 'health' | 'generate' | 'convert' | 'combine' | 'condense';
+  questionText?: string;
+  existingAnswer?: string;
+  answers?: Array<{ title?: string; answer?: string; marks?: number }>;
+  marks?: number;
+  subject?: string;
+  academicLevel?: string;
+  targetWords?: number;
+  maxLines?: number;
+  columns?: number;
+  regenerate?: boolean;
+}
+
+async function getOptionalAuthHeader(): Promise<Record<string, string>> {
+  try {
+    const { getFirebaseAuth } = await import('@/lib/firebase/config');
+    const user = getFirebaseAuth().currentUser;
+    if (!user) return {};
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function callPlatformGroq(payload: PlatformGroqPayload): Promise<{
+  ok: boolean;
+  provider: string;
+  text: string;
+  error?: string;
+  hardError?: boolean;
+}> {
+  const endpoint = `${getAiProxyBase()}/api/ai/groq`;
+  try {
+    const authHeader = await getOptionalAuthHeader();
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeader,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        provider: 'platform-groq',
+        text: '',
+        hardError: false,
+        error: 'Platform AI server endpoint unavailable on static hosting.',
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      text?: string;
+      model?: string;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok || !data.text) {
+      const hardError = res.status === 400 || res.status === 413 || res.status === 429 || res.status === 403;
+      return {
+        ok: false,
+        provider: 'platform-groq',
+        text: '',
+        hardError,
+        error: data.error || `Platform AI returned status ${res.status}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      provider: `groq:${data.model || 'openai/gpt-oss-120b'}`,
+      text: data.text.trim(),
+    };
+  } catch {
+    return {
+      ok: false,
+      provider: 'platform-groq',
+      text: '',
+      hardError: false,
+      error: 'Could not connect to Platform AI server.',
+    };
+  }
+}
+
 async function callClientLLM(
   systemPrompt: string,
   userPrompt: string,
-  settings: AppSettings
+  settings: AppSettings,
+  groqPayload?: PlatformGroqPayload
 ): Promise<{ ok: boolean; provider: string; text: string; error?: string }> {
   const secrets = getByokSecrets();
   const preferred = settings.aiProvider || 'auto';
+
+  if (preferred === 'auto' || preferred === 'platform-groq') {
+    const platformRes = await callPlatformGroq(
+      groqPayload || {
+        mode: 'generate',
+        questionText: userPrompt,
+      }
+    );
+    if (platformRes.ok) return platformRes;
+    if (preferred === 'platform-groq' || platformRes.hardError) {
+      return platformRes;
+    }
+    const hasByok = Boolean(
+      secrets.geminiApiKey || secrets.openaiApiKey || secrets.anthropicApiKey
+    );
+    if (!hasByok) {
+      return platformRes;
+    }
+  }
 
   const tryFirebaseAiLogic = async () => {
     try {
@@ -213,6 +328,27 @@ export async function testClientAiConnection(settings: AppSettings): Promise<{
   message: string;
 }> {
   const start = Date.now();
+  const preferred = settings.aiProvider || 'auto';
+  if (preferred === 'auto' || preferred === 'platform-groq') {
+    try {
+      const res = await fetch(`${getAiProxyBase()}/api/ai/health`);
+      const latencyMs = Date.now() - start;
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as { ok?: boolean; model?: string };
+        if (data.ok) {
+          return {
+            ok: true,
+            provider: `groq:${data.model || 'openai/gpt-oss-120b'}`,
+            latencyMs,
+            message: `Platform AI ready (${data.model || 'openai/gpt-oss-120b'}, ${latencyMs} ms).`,
+          };
+        }
+      }
+    } catch {
+      // Fall through to check BYOK / specific error
+    }
+  }
+
   const res = await callClientLLM('Reply with the single word OK.', 'Connection test: reply OK.', settings);
   const latencyMs = Date.now() - start;
   if (!res.ok) {
@@ -235,10 +371,16 @@ export async function generateClientAiAnswer(input: {
   questionText: string;
   marks: number;
   subject?: string;
+  academicLevel?: string;
+  existingAnswer?: string;
+  regenerate?: boolean;
   settings: AppSettings;
   project?: Project;
   entry?: QAEntry;
 }): Promise<ClientAiResult> {
+  if (!input.questionText.trim()) {
+    throw new Error('Question text cannot be empty.');
+  }
   const spaceGuide =
     input.project && input.entry
       ? computeColumnSpaceBudget(input.project, input.entry.id)
@@ -260,14 +402,26 @@ export async function generateClientAiAnswer(input: {
   const userPrompt = [
     input.subject ? `Subject: ${input.subject}` : '',
     `Target Marks: ${getMarksGuide(input.marks)}`,
+    input.regenerate ? 'Instruction: Regenerate a sharper, more exam-ready answer.' : '',
     `Question: ${input.questionText}`,
   ]
     .filter(Boolean)
     .join('\n\n');
 
-  const llm = await callClientLLM(systemPrompt, userPrompt, input.settings);
+  const llm = await callClientLLM(systemPrompt, userPrompt, input.settings, {
+    mode: 'generate',
+    questionText: input.questionText,
+    existingAnswer: input.existingAnswer,
+    marks: input.marks,
+    subject: input.subject,
+    academicLevel: input.academicLevel,
+    targetWords: spaceGuide?.wordBudget,
+    maxLines: spaceGuide?.maxLines,
+    columns: input.project?.pageSettings.columns || input.settings.defaultColumns,
+    regenerate: input.regenerate,
+  });
   if (!llm.ok) {
-    throw new Error(llm.error || 'AI provider not configured.');
+    throw new Error(llm.error || 'AI generation failed.');
   }
 
   let body = llm.text;
@@ -316,9 +470,12 @@ export async function convertAnswerClient(input: {
   marks: number;
   settings: AppSettings;
 }): Promise<ClientAiResult> {
+  const preferred = input.settings.aiProvider || 'auto';
   const secrets = getByokSecrets();
   const hasProvider =
-    input.settings.aiProvider === 'firebase-ai' ||
+    preferred === 'auto' ||
+    preferred === 'platform-groq' ||
+    preferred === 'firebase-ai' ||
     Boolean(secrets.geminiApiKey || secrets.openaiApiKey || secrets.anthropicApiKey);
 
   if (hasProvider) {
@@ -326,7 +483,14 @@ export async function convertAnswerClient(input: {
       const llm = await callClientLLM(
         'Convert the existing answer into structured exam Micro Notes using numbered headings and lettered subpoints while preserving ALL facts and formulas.',
         `Question (${input.marks} Marks): ${input.questionText}\n\nSource:\n${input.existingAnswer}`,
-        input.settings
+        input.settings,
+        {
+          mode: 'convert',
+          questionText: input.questionText,
+          existingAnswer: input.existingAnswer,
+          marks: input.marks,
+          columns: input.settings.defaultColumns,
+        }
       );
       if (llm.ok) {
         return {
@@ -436,9 +600,12 @@ export async function combineAnswersClient(input: {
     throw new Error('Provide at least 2 non-empty answers to combine.');
   }
 
+  const preferred = input.settings.aiProvider || 'auto';
   const secrets = getByokSecrets();
   const hasProvider =
-    input.settings.aiProvider === 'firebase-ai' ||
+    preferred === 'auto' ||
+    preferred === 'platform-groq' ||
+    preferred === 'firebase-ai' ||
     Boolean(secrets.geminiApiKey || secrets.openaiApiKey || secrets.anthropicApiKey);
 
   if (hasProvider) {
@@ -447,7 +614,18 @@ export async function combineAnswersClient(input: {
       const llm = await callClientLLM(
         'Synthesize multiple student answers to ONE exam question into a single deduplicated Micro Notes answer with numbered headings and lettered subpoints. Never invent facts not in the sources.',
         `Question (${input.marks} Marks): ${input.questionText}\n\n${block}`,
-        input.settings
+        input.settings,
+        {
+          mode: 'combine',
+          questionText: input.questionText,
+          marks: input.marks,
+          columns: input.settings.defaultColumns,
+          answers: validAnswers.map((ans, idx) => ({
+            title: `Source ${idx + 1}`,
+            answer: ans,
+            marks: input.marks,
+          })),
+        }
       );
       if (llm.ok) {
         return {
@@ -555,5 +733,59 @@ export async function combineAnswersClient(input: {
       uniquePointsMerged: accepted.length,
       duplicatesRemoved,
     },
+  };
+}
+
+/**
+ * Compresses an existing answer into ultra-compact A4 multi-column micro notes.
+ */
+export async function condenseMicroNotesClient(input: {
+  questionText: string;
+  existingAnswer: string;
+  marks: number;
+  subject?: string;
+  settings: AppSettings;
+  project?: Project;
+  entry?: QAEntry;
+}): Promise<ClientAiResult> {
+  if (!input.existingAnswer.trim()) {
+    throw new Error('Add or generate an answer first before condensing to Micro Notes.');
+  }
+
+  const spaceGuide =
+    input.project && input.entry
+      ? computeColumnSpaceBudget(input.project, input.entry.id)
+      : null;
+
+  const targetWords = spaceGuide ? Math.max(50, Math.round(spaceGuide.wordBudget * 0.7)) : 120;
+  const maxLines = spaceGuide ? Math.max(10, Math.round(spaceGuide.maxLines * 0.8)) : 22;
+
+  const llm = await callClientLLM(
+    'Compress this exam answer into ultra-compact A4 multi-column Micro Notes preserving every key term, formula, and comparison in minimal lines.',
+    `Question (${input.marks} Marks): ${input.questionText}\n\nAnswer:\n${input.existingAnswer}`,
+    input.settings,
+    {
+      mode: 'condense',
+      questionText: input.questionText,
+      existingAnswer: input.existingAnswer,
+      marks: input.marks,
+      subject: input.subject,
+      targetWords,
+      maxLines,
+      columns: input.project?.pageSettings.columns || input.settings.defaultColumns,
+    }
+  );
+
+  if (!llm.ok) {
+    throw new Error(llm.error || 'Could not condense answer into compact Micro Notes.');
+  }
+
+  return {
+    mode: 'condense',
+    provider: llm.provider,
+    usedExternalLLM: true,
+    answerFormatted: formatRawAnswerForNotes(llm.text),
+    needsReview: false,
+    reviewNote: `Compact Micro Notes created via ${llm.provider}.`,
   };
 }

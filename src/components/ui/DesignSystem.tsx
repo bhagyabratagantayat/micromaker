@@ -89,7 +89,10 @@ export function AmStatusBanner({
         : 'bg-white text-[#111111] border border-[#111111]';
 
   return (
-    <div className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 ${toneClasses}`}>
+    <div
+      role={tone === 'error' ? 'alert' : 'status'}
+      className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 ${toneClasses}`}
+    >
       <span className="flex items-center gap-2 min-w-0">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#E31E24]" />}
         {tone === 'success' && !busy && <span className="w-2 h-2 rounded-full bg-[#E31E24] shrink-0" />}

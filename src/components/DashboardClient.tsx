@@ -44,6 +44,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { AmEmptyState, AmStatusBanner, AM_CLASSES } from '@/components/ui/DesignSystem';
 import {
   combineAnswersClient,
+  condenseMicroNotesClient,
   convertAnswerClient,
   generateClientAiAnswer,
   testClientAiConnection,
@@ -124,10 +125,11 @@ export function DashboardClient() {
   const [pastedText, setPastedText] = useState('');
   const [defaultMarks, setDefaultMarks] = useState(8);
   const [enableScannedOcr, setEnableScannedOcr] = useState(true);
+  const [autoAiOnImport, setAutoAiOnImport] = useState(true);
   const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
 
   // Standalone AI Studio state
-  const [aiTab, setAiTab] = useState<'generate' | 'convert' | 'combine'>('generate');
+  const [aiTab, setAiTab] = useState<'generate' | 'convert' | 'combine' | 'condense'>('generate');
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiMarks, setAiMarks] = useState(8);
   const [aiSingleAnswer, setAiSingleAnswer] = useState('');
@@ -251,7 +253,10 @@ export function DashboardClient() {
       });
       const entries = parsedItemsToEntries(created.project.id, outcome.items, 0);
       await saveWorkspaceProject(user?.uid ?? null, { ...created.project, entries });
-      router.push(`/editor/?id=${encodeURIComponent(created.project.id)}`);
+      const needsAutoAi = autoAiOnImport && entries.some((item) => !item.answerFormatted.trim());
+      router.push(
+        `/editor/?id=${encodeURIComponent(created.project.id)}${needsAutoAi ? '&autoAi=1' : ''}`
+      );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'PDF import failed');
       setBusyMsg(null);
@@ -273,7 +278,10 @@ export function DashboardClient() {
       });
       const entries = parsedItemsToEntries(created.project.id, outcome.items, 0);
       await saveWorkspaceProject(user?.uid ?? null, { ...created.project, entries });
-      router.push(`/editor/?id=${encodeURIComponent(created.project.id)}`);
+      const needsAutoAi = autoAiOnImport && entries.some((item) => !item.answerFormatted.trim());
+      router.push(
+        `/editor/?id=${encodeURIComponent(created.project.id)}${needsAutoAi ? '&autoAi=1' : ''}`
+      );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Image OCR failed');
       setBusyMsg(null);
@@ -357,12 +365,19 @@ export function DashboardClient() {
                 marks: aiMarks,
                 settings,
               })
-            : await combineAnswersClient({
-                questionText: aiQuestion,
-                answers: aiMultiAnswers,
-                marks: aiMarks,
-                settings,
-              });
+            : aiTab === 'condense'
+              ? await condenseMicroNotesClient({
+                  questionText: aiQuestion,
+                  existingAnswer: aiSingleAnswer,
+                  marks: aiMarks,
+                  settings,
+                })
+              : await combineAnswersClient({
+                  questionText: aiQuestion,
+                  answers: aiMultiAnswers,
+                  marks: aiMarks,
+                  settings,
+                });
       setAiPreview({
         answerFormatted: res.answerFormatted,
         provider: res.provider,
@@ -709,20 +724,20 @@ export function DashboardClient() {
 
         <div className="p-3 m-3 rounded-xl bg-[#111111] text-white text-[11px]">
           <div className="font-bold flex items-center justify-between">
-            <span>Spark Mode</span>
+            <span>Workspace</span>
             <span className="px-2 py-0.5 rounded-full bg-[#E31E24] text-white text-[10px] font-bold">
-              {dataSource === 'firestore' ? 'Firestore' : 'IndexedDB'}
+              {dataSource === 'firestore' ? 'Synced' : 'Local'}
             </span>
           </div>
           <div className="text-neutral-300 mt-1">
-            210 × 297 mm · Size {settings.defaultFontSize} · {settings.defaultDpi} DPI
+            A4 · {settings.defaultColumns} Col · {settings.defaultFontSize}pt
           </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto space-y-5">
           {(errorMsg || successMsg || busyMsg || syncWarning) && (
             <div className="space-y-2">
               {(errorMsg || successMsg || busyMsg) && (
@@ -750,129 +765,66 @@ export function DashboardClient() {
           {/* DASHBOARD VIEW */}
           {nav === 'dashboard' && (
             <>
-              <section className="bg-white rounded-2xl border border-[#E5E5E5] border-l-4 border-l-[#E31E24] p-4 sm:p-6 shadow-xs">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
-                    <div className="hidden sm:flex shrink-0 p-3 rounded-2xl bg-[#FAFAFA] border border-[#E5E5E5]">
-                      <BrandMark variant="full" compact />
-                    </div>
-                    <div className="min-w-0 space-y-1.5">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[10px] font-extrabold uppercase tracking-wider text-[#E31E24]">
-                        Micro Notes Maker for Students
-                      </span>
-                      <h1 className="text-xl sm:text-2xl font-extrabold leading-snug text-[#111111]">
-                        Apna Micro – Create Exam-Ready A4 Micro Notes
-                      </h1>
-                      <p className="text-xs sm:text-sm text-[#525252] max-w-2xl leading-relaxed">
-                        Import PDFs or images with local browser OCR, generate or combine answers, edit 1–4 column A4 layouts live, and export genuine vector PDFs &amp; 300/600 DPI PNG ZIPs.
-                      </p>
-                      <div className="pt-2 flex flex-col sm:flex-row gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setModalMode('create')}
-                          className={`${AM_CLASSES.btnPrimary} px-4 min-h-[44px] text-xs sm:text-sm`}
-                        >
-                          <Plus className="w-4 h-4" /> Create New Micro Notes
-                        </button>
-                        {!user && (
-                          <button
-                            type="button"
-                            onClick={() => setAuthModalOpen(true)}
-                            className={`${AM_CLASSES.btnBlack} px-4 min-h-[44px] text-xs sm:text-sm`}
-                          >
-                            <LogIn className="w-4 h-4" /> Sign In / Sync
-                          </button>
-                        )}
-                      </div>
-                    </div>
+              <section className="bg-white rounded-3xl border border-[#E5E5E5] p-4 sm:p-6 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <h1 className="text-lg sm:text-2xl font-extrabold leading-tight text-[#111111]">
+                      Apna Micro Studio
+                    </h1>
+                    <p className="text-xs text-[#525252]">
+                      PDF to AI answers &amp; print-ready A4 micro sheets.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('pdf')}
+                      className={`${AM_CLASSES.btnPrimary} flex-1 sm:flex-none px-4 min-h-[44px] text-xs sm:text-sm rounded-2xl`}
+                    >
+                      <Upload className="w-4 h-4" /> Upload PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('create')}
+                      className={`${AM_CLASSES.btnBlack} flex-1 sm:flex-none px-4 min-h-[44px] text-xs sm:text-sm rounded-2xl`}
+                    >
+                      <Plus className="w-4 h-4" /> Create Micro
+                    </button>
                   </div>
                 </div>
               </section>
 
-              {/* Quick Workflows */}
+              {/* Quick Actions */}
               <section>
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-sm font-extrabold text-[#111111] uppercase tracking-wider">Quick Workflows</h2>
-                  <span className="text-[11px] font-semibold text-[#525252]">100% Client-Side A4 Tools</span>
+                <div className="flex items-center justify-between mb-2.5">
+                  <h2 className="text-xs font-extrabold text-[#111111] uppercase tracking-wider">Quick Tools</h2>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setModalMode('create')}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
-                  >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <FilePlus2 className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Create New Micro Notes</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Start a blank A4 studio project with live column &amp; font controls.
-                      </div>
-                    </div>
-                  </button>
-
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     onClick={() => setModalMode('pdf')}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
                   >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <Upload className="w-5 h-5" />
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <Upload className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Import PDF</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Extract text PDFs or run private browser OCR on scanned pages.
-                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">PDF to Answers</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Extract Qs + Groq AI</div>
                     </div>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setModalMode('images')}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                    onClick={() => setModalMode('create')}
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
                   >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <ImageIcon className="w-5 h-5" />
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <FilePlus2 className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Import Images</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Batch OCR JPG/PNG/WEBP study photos locally in your browser.
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setModalMode('paste-q')}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
-                  >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <ClipboardList className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Paste Questions</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Paste numbered exam questions &amp; auto-build a structured study deck.
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setModalMode('paste-a')}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
-                  >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Paste Answers</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Paste existing Q&amp;A sets or notes and paginate neatly across A4 pages.
-                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">Create Micro</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Blank A4 sheet</div>
                     </div>
                   </button>
 
@@ -882,16 +834,42 @@ export function DashboardClient() {
                       setAiTab('generate');
                       setNav('ai-studio');
                     }}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
                   >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <Sparkles className="w-5 h-5" />
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Generate Answers with AI</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Use your own BYOK key or Firebase AI Logic (Spark) for marks-fitted answers.
-                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">AI Generator</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Question to answer</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('paste-q')}
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">Paste Questions</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Build Q&amp;A deck</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('images')}
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
+                  >
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <ImageIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">Scan Images</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Browser OCR import</div>
                     </div>
                   </button>
 
@@ -901,16 +879,14 @@ export function DashboardClient() {
                       setAiTab('combine');
                       setNav('ai-studio');
                     }}
-                    className="p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] hover:shadow-sm text-left transition-all flex items-start gap-3 min-w-0 cursor-pointer"
+                    className="p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E5E5E5] hover:border-[#E31E24] active:scale-[0.99] text-left transition-all flex items-start gap-2.5 sm:gap-3 min-w-0 cursor-pointer"
                   >
-                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] shrink-0">
-                      <Layers className="w-5 h-5" />
+                    <div className="p-2 sm:p-2.5 rounded-xl bg-[#FEF2F2] text-[#E31E24] shrink-0">
+                      <Layers className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111111]">Combine Multiple Answers</div>
-                      <div className="text-xs text-[#525252] mt-0.5">
-                        Merge 2–4+ answers into one deduplicated micro note (works offline too!).
-                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-[#111111] truncate">Combine Answers</div>
+                      <div className="text-[11px] text-[#525252] mt-0.5 line-clamp-1">Merge into 1 sheet</div>
                     </div>
                   </button>
                 </div>
@@ -934,15 +910,15 @@ export function DashboardClient() {
                   </div>
                 ) : projects.length === 0 ? (
                   <AmEmptyState
-                    title="No projects saved yet"
-                    description='Click "Create New Micro Notes" or "Import PDF" above to begin, or import your SQLite backup in Settings & Keys.'
+                    title="No projects yet"
+                    description="Upload a PDF or create a micro note to get started."
                     action={
                       <button
                         type="button"
                         onClick={() => setModalMode('create')}
                         className={`${AM_CLASSES.btnPrimary} px-4 py-2 text-xs`}
                       >
-                        <Plus className="w-3.5 h-3.5" /> Create First Micro Note
+                        <Plus className="w-3.5 h-3.5" /> Create Micro Note
                       </button>
                     }
                   />
@@ -1110,20 +1086,19 @@ export function DashboardClient() {
 
           {/* AI ANSWER GENERATOR STUDIO */}
           {nav === 'ai-studio' && (
-            <section className="bg-white rounded-2xl border border-[#E5E5E5] p-4 sm:p-5 space-y-4">
+            <section className="bg-white rounded-3xl border border-[#E5E5E5] p-4 sm:p-5 space-y-4">
               <div>
-                <h1 className="text-lg font-extrabold text-[#111111]">AI Answer Generator &amp; Consolidator</h1>
-                <p className="text-xs text-[#525252] mt-0.5">
-                  Mode A uses your browser BYOK API key or Spark Firebase AI Logic. Modes B &amp; C also work offline with deterministic structuring &amp; deduplication.
-                </p>
+                <h1 className="text-lg font-extrabold text-[#111111]">AI Answer Studio</h1>
+                <p className="text-xs text-[#525252]">Platform Groq AI works automatically after sign-in or offline setup.</p>
               </div>
 
-              <div className="flex flex-wrap gap-2 border-b border-[#E5E5E5] pb-3">
+              <div className="flex flex-wrap gap-1.5 border-b border-[#E5E5E5] pb-3">
                 {(
                   [
-                    ['generate', 'Mode A: Question → Answer'],
-                    ['convert', 'Mode B: Existing Answer → Micro Notes'],
-                    ['combine', 'Mode C: Multiple Answers → 1 Answer'],
+                    ['generate', 'Question → Answer'],
+                    ['convert', 'Structure Notes'],
+                    ['condense', 'Compact Micro'],
+                    ['combine', 'Combine Answers'],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -1168,14 +1143,16 @@ export function DashboardClient() {
                 </div>
               </div>
 
-              {aiTab === 'convert' && (
+              {(aiTab === 'convert' || aiTab === 'condense') && (
                 <div>
-                  <label className="text-xs font-bold text-[#111111]">Existing Answer Text</label>
+                  <label className="text-xs font-bold text-[#111111]">
+                    {aiTab === 'condense' ? 'Answer to Compress into Micro Notes' : 'Existing Answer Text'}
+                  </label>
                   <textarea
                     rows={6}
                     value={aiSingleAnswer}
                     onChange={(e) => setAiSingleAnswer(e.target.value)}
-                    placeholder="Paste your raw answer here. Terminology, definitions, and formulas are preserved..."
+                    placeholder="Paste your answer text here..."
                     className={`${AM_CLASSES.input} mt-1 p-3`}
                   />
                 </div>
@@ -1241,16 +1218,11 @@ export function DashboardClient() {
           {/* PDF EXPORT HUB */}
           {nav === 'pdfs' && (
             <section className="space-y-3">
-              <div>
-                <h1 className="text-lg font-extrabold text-[#111111]">Client Vector PDF Export Hub</h1>
-                <p className="text-xs text-[#525252]">
-                  Exports genuine selectable-text A4 PDFs directly in your browser using embedded open-license fonts.
-                </p>
-              </div>
+              <h1 className="text-lg font-extrabold text-[#111111]">Vector PDF Export</h1>
               {projects.length === 0 ? (
                 <AmEmptyState
-                  title="No documents ready for PDF export"
-                  description="Create or import a project first to generate printable 210 × 297 mm vector PDF notes."
+                  title="No PDFs ready"
+                  description="Create or upload a project first."
                   action={
                     <button
                       type="button"
@@ -1520,11 +1492,12 @@ export function DashboardClient() {
                     }
                     className={`${AM_CLASSES.select} mt-1`}
                   >
-                    <option value="auto">Auto (Configured BYOK Key)</option>
-                    <option value="firebase-ai">Firebase AI Logic (Spark Gemini Free Tier)</option>
-                    <option value="gemini">Google Gemini (BYOK Key)</option>
-                    <option value="openai">OpenAI / Compatible (BYOK Key)</option>
-                    <option value="anthropic">Anthropic Claude (BYOK Key)</option>
+                    <option value="auto">Platform AI (Groq Auto · Default)</option>
+                    <option value="platform-groq">Platform Groq Server Only</option>
+                    <option value="firebase-ai">Firebase AI Logic (Optional)</option>
+                    <option value="gemini">Google Gemini (Optional BYOK)</option>
+                    <option value="openai">OpenAI / Compatible (Optional BYOK)</option>
+                    <option value="anthropic">Anthropic Claude (Optional BYOK)</option>
                     <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
                   </select>
                 </div>
@@ -1674,14 +1647,9 @@ export function DashboardClient() {
           )}
         </main>
 
-        <footer className="border-t border-[#E5E5E5] bg-white px-4 sm:px-6 lg:px-8 py-5 mt-6">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <BrandMark variant="horizontal" compact />
-              <p className="text-[11px] text-[#525252]">
-                1–4 column A4 Micro Notes Studio · Vector PDF &amp; Ultra-HD PNG Export
-              </p>
-            </div>
+        <footer className="hidden lg:block border-t border-[#E5E5E5] bg-white px-6 py-4 mt-6">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+            <BrandMark variant="horizontal" compact />
             <nav aria-label="Footer links" className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-[#111111]">
               <Link href="/features/" className="hover:text-[#E31E24] py-1">
                 Features
@@ -1703,14 +1671,57 @@ export function DashboardClient() {
         </footer>
       </div>
 
-      {/* AUTH MODAL */}
+      {/* Android-Style Mobile Bottom Navigation */}
+      <nav
+        aria-label="Mobile dashboard navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E5E5E5] grid grid-cols-5 h-16 px-1 shadow-[0_-4px_16px_rgba(0,0,0,0.08)]"
+      >
+        {(
+          [
+            { id: 'dashboard', label: 'Home', Icon: BookOpen, action: () => setNav('dashboard') },
+            { id: 'projects', label: 'Projects', Icon: FolderOpen, action: () => setNav('projects') },
+            { id: 'upload', label: 'PDF', Icon: Plus, action: () => setModalMode('pdf') },
+            { id: 'ai-studio', label: 'AI', Icon: Sparkles, action: () => setNav('ai-studio') },
+            { id: 'settings', label: 'Settings', Icon: SettingsIcon, action: () => setNav('settings') },
+          ] as const
+        ).map((item) => {
+          const active = nav === item.id;
+          const isCta = item.id === 'upload';
+          const Icon = item.Icon;
+          return (
+            <button
+              type="button"
+              key={item.id}
+              onClick={item.action}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[10px] font-bold transition-colors cursor-pointer ${
+                active ? 'text-[#E31E24]' : 'text-[#525252] hover:text-[#111111]'
+              }`}
+            >
+              <span
+                className={`flex items-center justify-center rounded-full transition-colors ${
+                  isCta
+                    ? 'w-10 h-7 bg-[#E31E24] text-white'
+                    : active
+                      ? 'px-3 py-0.5 bg-[#FEF2F2] text-[#E31E24]'
+                      : 'px-3 py-0.5'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </span>
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* AUTH MODAL (Android Bottom Sheet on Mobile) */}
       {authModalOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
         >
-          <div className="max-w-md w-full max-h-[90dvh] overflow-y-auto relative">
+          <div className="max-w-md w-full max-h-[90dvh] overflow-y-auto relative rounded-t-3xl sm:rounded-2xl bg-white">
             <button
               type="button"
               onClick={() => setAuthModalOpen(false)}
@@ -1728,23 +1739,24 @@ export function DashboardClient() {
         </div>
       )}
 
-      {/* QUICK ACTION MODAL */}
+      {/* QUICK ACTION MODAL (Android Bottom Sheet on Mobile) */}
       {modalMode && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
         >
-          <div className="bg-white border border-[#E5E5E5] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+          <div className="bg-white border border-[#E5E5E5] rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[88dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div className="w-10 h-1 bg-[#D4D4D4] rounded-full mx-auto sm:hidden" aria-hidden="true" />
             <div className="flex items-center justify-between gap-2 border-b border-[#E5E5E5] pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 <BrandMark variant="symbol" compact />
                 <h2 className="text-base font-extrabold text-[#111111] truncate">
-                  {modalMode === 'create' && 'Create New Micro Notes'}
-                  {modalMode === 'pdf' && 'Import PDF (Browser Text + OCR)'}
-                  {modalMode === 'images' && 'Import Images (Browser OCR)'}
-                  {modalMode === 'paste-q' && 'Paste Examination Questions'}
-                  {modalMode === 'paste-a' && 'Paste Existing Answers / Q&A'}
+                  {modalMode === 'create' && 'Create Micro Note'}
+                  {modalMode === 'pdf' && 'Upload Question PDF'}
+                  {modalMode === 'images' && 'Scan Page Images'}
+                  {modalMode === 'paste-q' && 'Paste Questions'}
+                  {modalMode === 'paste-a' && 'Paste Answers'}
                 </h2>
               </div>
               <button
@@ -1758,6 +1770,14 @@ export function DashboardClient() {
             </div>
 
             <div className="space-y-3 text-sm sm:text-xs">
+              {(errorMsg || busyMsg) && (
+                <AmStatusBanner
+                  tone={errorMsg ? 'error' : 'busy'}
+                  busy={Boolean(busyMsg && !errorMsg)}
+                  message={errorMsg || busyMsg || ''}
+                  onDismiss={errorMsg ? () => setErrorMsg(null) : undefined}
+                />
+              )}
               <div>
                 <label className="font-bold text-[#111111]">Project Title</label>
                 <input
@@ -1818,15 +1838,26 @@ export function DashboardClient() {
                     </select>
                   </div>
                   {modalMode === 'pdf' && (
-                    <label className="flex items-center gap-2 text-xs text-[#111111]">
-                      <input
-                        type="checkbox"
-                        checked={enableScannedOcr}
-                        onChange={(e) => setEnableScannedOcr(e.target.checked)}
-                        className="accent-[#E31E24]"
-                      />
-                      Run local browser OCR on scanned pages (downloads Tesseract language pack locally; documents stay in your browser)
-                    </label>
+                    <div className="space-y-2 pt-1">
+                      <label className="flex items-center gap-2 text-xs font-bold text-[#111111] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoAiOnImport}
+                          onChange={(e) => setAutoAiOnImport(e.target.checked)}
+                          className="accent-[#E31E24]"
+                        />
+                        Auto-generate answers with Platform AI (Groq)
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-[#525252] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={enableScannedOcr}
+                          onChange={(e) => setEnableScannedOcr(e.target.checked)}
+                          className="accent-[#E31E24]"
+                        />
+                        Enable OCR for scanned PDFs (up to 15 pages)
+                      </label>
+                    </div>
                   )}
                 </div>
               )}

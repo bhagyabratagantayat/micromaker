@@ -91,12 +91,15 @@ export function mapFirestoreError(err: unknown): { code: string; message: string
       };
     default: {
       const msg = err instanceof Error ? err.message : 'Firestore operation failed.';
-      const isDisabled = /Cloud Firestore API|has not been used|disabled|403/i.test(msg);
+      const isSuspended = /CONSUMER_SUSPENDED|API_KEY_SERVICE_BLOCKED/i.test(msg);
+      const isDisabled = isSuspended || /Cloud Firestore API|has not been used|disabled|403/i.test(msg);
       return {
         code,
-        message: isDisabled
-          ? 'Cloud Firestore API is not yet enabled on project apnamicro. Enable Firestore in Firebase Console (free Spark tier) or continue using Local Offline Mode.'
-          : msg,
+        message: isSuspended
+          ? 'Firebase project "apnamicro" is suspended (CONSUMER_SUSPENDED) awaiting Google Cloud appeal. Your changes are saved locally.'
+          : isDisabled
+            ? 'Cloud Firestore API is unavailable on project apnamicro. Changes are saved locally in your browser.'
+            : msg,
         isQuotaOrOffline: isDisabled,
       };
     }

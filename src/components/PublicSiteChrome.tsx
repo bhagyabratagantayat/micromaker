@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LogIn, Menu, UserPlus, X } from 'lucide-react';
+import { BookOpen, Home, Layers, LogIn, Menu, User, UserPlus, X } from 'lucide-react';
 import { BrandMark } from '@/components/BrandMark';
 
 const NAV_LINKS = [
@@ -32,14 +32,14 @@ export function PublicSiteChrome({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh flex flex-col bg-[#FAFAFA] text-[#111111] overflow-x-hidden">
-      <header className="sticky top-0 z-30 bg-white border-b border-[#E5E5E5]">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E5E5E5]">
         <div className="h-1 w-full bg-[#E31E24]" aria-hidden="true" />
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
           <Link
             href="/"
             className="min-w-0 flex items-center py-1 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E31E24]"
           >
-            <BrandMark variant="horizontal" compact showTagline />
+            <BrandMark variant="horizontal" compact />
           </Link>
 
           <nav aria-label="Main navigation" className="hidden md:flex items-center gap-1.5">
@@ -137,22 +137,14 @@ export function PublicSiteChrome({ children }: { children: React.ReactNode }) {
         )}
       </header>
 
-      <main className="flex-1 w-full">{children}</main>
+      <main className="flex-1 w-full pb-20 md:pb-6">{children}</main>
 
-      <footer className="bg-white border-t border-[#E5E5E5] mt-12">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <BrandMark variant="horizontal" compact />
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#E31E24]">
-              Micro Notes Maker for Students
-            </p>
-            <p className="text-xs text-[#525252] max-w-md">
-              AI-powered A4 Micro Notes Studio for structured 1–4 column study sheets, vector PDFs, and Ultra-HD PNGs.
-            </p>
-          </div>
+      <footer className="hidden md:block bg-white border-t border-[#E5E5E5] mt-8">
+        <div className="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-4">
+          <BrandMark variant="horizontal" compact />
           <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-5 gap-y-2 text-xs font-bold text-[#111111]">
             <Link href="/" className="hover:text-[#E31E24] py-1">
-              Studio Dashboard
+              Studio
             </Link>
             <Link href="/features/" className="hover:text-[#E31E24] py-1">
               Features
@@ -172,6 +164,38 @@ export function PublicSiteChrome({ children }: { children: React.ReactNode }) {
           </nav>
         </div>
       </footer>
+
+      <nav
+        aria-label="Mobile bottom navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E5E5E5] grid grid-cols-4 h-16 px-1 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
+      >
+        {[
+          { href: '/', label: 'Studio', Icon: Home },
+          { href: '/features/', label: 'Features', Icon: Layers },
+          { href: '/about/', label: 'About', Icon: BookOpen },
+          { href: '/login/', label: 'Account', Icon: User },
+        ].map(({ href, label, Icon }) => {
+          const active = isActive(href) || (href === '/login/' && isActive('/register/'));
+          return (
+            <Link
+              key={href}
+              href={href}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl text-[11px] font-bold transition-colors ${
+                active ? 'text-[#E31E24]' : 'text-[#525252] hover:text-[#111111]'
+              }`}
+            >
+              <span
+                className={`px-3 py-0.5 rounded-full transition-colors ${
+                  active ? 'bg-[#FEF2F2] text-[#E31E24]' : ''
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </span>
+              <span>{label}</span>
+            </Link>
+          );
+        })}
+      </nav>
     </div>
   );
 }

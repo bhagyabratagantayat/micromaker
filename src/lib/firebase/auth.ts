@@ -59,8 +59,13 @@ export function formatFirebaseAuthError(err: unknown): string {
       return 'Network error contacting Firebase Authentication. Check your internet connection or use Local Offline Mode.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
-    default:
-      return err instanceof Error ? err.message : 'Authentication request failed.';
+    default: {
+      const msg = err instanceof Error ? err.message : 'Authentication request failed.';
+      if (/CONSUMER_SUSPENDED|API_KEY_SERVICE_BLOCKED|403/i.test(msg)) {
+        return 'Firebase project "apnamicro" is temporarily suspended on Google Cloud (CONSUMER_SUSPENDED). Use Local Mode while the appeal is reviewed.';
+      }
+      return msg;
+    }
   }
 }
 
@@ -94,8 +99,11 @@ async function syncUserProfileDocs(user: User, isNewUser = false) {
         { merge: true }
       );
     }
-  } catch {
-    // Non-fatal if Firestore API is disabled or offline; auth still succeeds
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Firestore sync deferred';
+    if (typeof console !== 'undefined') {
+      console.warn('[Apna Micro] Profile sync deferred:', reason);
+    }
   }
 }
 

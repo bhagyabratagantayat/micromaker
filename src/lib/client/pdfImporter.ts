@@ -186,12 +186,25 @@ export async function importPdfInBrowser(
     await task.destroy().catch(() => {});
   }
 
+  const totalTextChars = pages.reduce((acc, p) => acc + p.text.trim().length, 0);
+  if (totalTextChars < 8) {
+    throw new Error(
+      enableOcrForScanned
+        ? 'Could not extract readable text from this PDF (even after OCR). Upload a clearer PDF or enable OCR.'
+        : 'This PDF appears scanned or contains no selectable text. Enable OCR and try again.'
+    );
+  }
+
   const parsed = parseExtractedDocument({
     fileName: file.name,
     pageCount: pdfDoc.numPages,
     ocrPages,
     pages,
   });
+
+  if (parsed.items.length === 0) {
+    throw new Error('No questions or study blocks could be extracted from this PDF.');
+  }
 
   return {
     subject: parsed.subject,
@@ -258,12 +271,21 @@ export async function importImagesOcrInBrowser(
     }
   }
 
+  const totalOcrChars = pages.reduce((acc, p) => acc + p.text.trim().length, 0);
+  if (totalOcrChars < 8) {
+    throw new Error('Could not detect readable text in these images. Upload sharper photos or enter text directly.');
+  }
+
   const parsed = parseExtractedDocument({
     fileName: files[0].name,
     pageCount: pages.length,
     ocrPages: pages.length,
     pages,
   });
+
+  if (parsed.items.length === 0) {
+    throw new Error('No questions or text blocks were extracted from the uploaded images.');
+  }
 
   return {
     subject: parsed.subject,

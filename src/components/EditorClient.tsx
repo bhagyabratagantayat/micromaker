@@ -25,12 +25,14 @@ import {
   Layers,
   Loader2,
   Magnet,
+  Minimize2,
   Minus,
   Move,
   Palette,
   Plus,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Save,
   Share2,
@@ -48,6 +50,7 @@ import { A4PagePreview } from '@/components/A4PagePreview';
 import { BrandMark } from '@/components/BrandMark';
 import {
   combineAnswersClient,
+  condenseMicroNotesClient,
   convertAnswerClient,
   generateClientAiAnswer,
 } from '@/lib/client/aiEngine';
@@ -89,6 +92,7 @@ interface EditorClientProps {
   currentUserUid?: string | null;
   initialAppSettings?: AppSettings;
   initialSyncWarning?: string | null;
+  autoAiOnOpen?: boolean;
 }
 
 type LeftTab = 'qa' | 'pages' | 'templates' | 'versions';
@@ -125,6 +129,7 @@ export function EditorClient({
   currentUserUid = null,
   initialAppSettings = DEFAULT_APP_SETTINGS,
   initialSyncWarning = null,
+  autoAiOnOpen = false,
 }: EditorClientProps) {
   const [project, setProject] = useState<Project>(initialProject);
   const [templates, setTemplates] = useState<TemplateConfig[]>(initialTemplates);
@@ -156,10 +161,13 @@ export function EditorClient({
   const [statusMsg, setStatusMsg] = useState<string | null>(initialSyncWarning || null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // AI Combine Modal state
+  // AI Combine Modal & Batch AI state
   const [combineEntryId, setCombineEntryId] = useState<string | null>(null);
   const [combineInputs, setCombineInputs] = useState<string[]>(['', '', '', '']);
   const [aiBusyId, setAiBusyId] = useState<string | null>(null);
+  const [batchAiProgress, setBatchAiProgress] = useState<{ current: number; total: number } | null>(null);
+  const batchCancelRef = useRef(false);
+  const autoAiTriggeredRef = useRef(false);
 
   // Export state
   const [exportDpi, setExportDpi] = useState<150 | 300 | 600>(300);
@@ -441,8 +449,9 @@ export function EditorClient({
     });
   };
 
-  // AI Mode A: Space-Aware Question -> Micro-Answer
+  // AI Mode A / E: Space-Aware Question -> Micro-Answer (or Regenerate)
   const handleAiGenerate = async (entry: QAEntry) => {
+    const isRegenerate = Boolean(entry.answerFormatted.trim());
     setAiBusyId(entry.id);
     setErrorMsg(null);
     try {
@@ -450,6 +459,8 @@ export function EditorClient({
         questionText: entry.questionText,
         marks: entry.marks,
         subject: project.subject,
+        existingAnswer: isRegenerate ? entry.answerFormatted : undefined,
+        regenerate: isRegenerate,
         settings: initialAppSettings,
         project,
         entry,
@@ -464,10 +475,111 @@ export function EditorClient({
           ? `${data.reviewNote} | Suggested Diagram: ${data.diagramSuggestion.title}`
           : data.reviewNote,
       });
-      setStatusMsg(`Generated ${entry.marks}-mark answer via ${data.provider}`);
+      setStatusMsg(
+        `${isRegenerate ? 'Regenerated' : 'Generated'} ${entry.marks}-mark answer via ${data.provider}`
+      );
       setTimeout(() => setStatusMsg(null), 3500);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'AI generation failed');
+    } finally {
+      setAiBusyId(null);
+    }
+  };
+
+  // Batch AI Generation for Unanswered Questions (PDF-to-Answers workflow)
+  const handleGenerateAllAnswers = async (explicitTargets?: QAEntry[]) => {
+    const sourceList = explicitTargets ?? entries;
+    const queue = sourceList.filter((e) => e.questionText.trim().length > 0 && !e.answerFormatted.trim());
+    if (queue.length === 0) {
+      setStatusMsg('All questions already have answers. Use Regenerate on individual cards.');
+      setTimeout(() => setStatusMsg(null), 3000);
+      return;
+    }
+
+    batchCancelRef.current = false;
+    setErrorMsg(null);
+    let completed = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+      if (batchCancelRef.current) break;
+      const item = queue[i];
+      setBatchAiProgress({ current: i + 1, total: queue.length });
+      setAiBusyId(item.id);
+      try {
+        const data = await generateClientAiAnswer({
+          questionText: item.questionText,
+          marks: item.marks,
+          subject: project.subject,
+          settings: initialAppSettings,
+          project,
+          entry: item,
+        });
+        updateEntry(item.id, {
+          answerFormatted: data.answerFormatted,
+          answerRaw: item.answerRaw || data.answerFormatted,
+          sourceType: 'ai_generated',
+          aiStatus: 'generated',
+          needsReview: false,
+          reviewNote: data.reviewNote,
+        });
+        completed++;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'AI generation stopped.';
+        setErrorMsg(`Stopped at ${item.questionNumber}: ${msg}`);
+        break;
+      } finally {
+        setAiBusyId(null);
+      }
+    }
+
+    setBatchAiProgress(null);
+    if (completed > 0) {
+      setStatusMsg(`Generated ${completed} of ${queue.length} answer(s) using Platform AI`);
+      setTimeout(() => setStatusMsg(null), 4000);
+    }
+  };
+
+  useEffect(() => {
+    if (autoAiTriggeredRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const shouldRun = autoAiOnOpen || params.get('autoAi') === '1';
+    if (!shouldRun) return;
+    const doneKey = `am_autoai_done_${initialProject.id}`;
+    if (window.sessionStorage.getItem(doneKey) === '1') return;
+    autoAiTriggeredRef.current = true;
+    window.sessionStorage.setItem(doneKey, '1');
+    void handleGenerateAllAnswers(initialProject.entries ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // AI Mode D: Compact Micro Notes compression
+  const handleAiCondense = async (entry: QAEntry) => {
+    const source = entry.answerFormatted || entry.answerRaw;
+    if (!source.trim()) {
+      setErrorMsg('Add or generate an answer first before compacting into Micro Notes.');
+      return;
+    }
+    setAiBusyId(entry.id);
+    setErrorMsg(null);
+    try {
+      const data = await condenseMicroNotesClient({
+        questionText: entry.questionText,
+        existingAnswer: source,
+        marks: entry.marks,
+        subject: project.subject,
+        settings: initialAppSettings,
+        project,
+        entry,
+      });
+      updateEntry(entry.id, {
+        answerFormatted: data.answerFormatted,
+        aiStatus: 'converted',
+        reviewNote: data.reviewNote,
+      });
+      setStatusMsg(`Created compact Micro Notes via ${data.provider}`);
+      setTimeout(() => setStatusMsg(null), 3500);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Compact Micro failed');
     } finally {
       setAiBusyId(null);
     }
@@ -717,7 +829,13 @@ export function EditorClient({
         ...prev,
         entries: [...(prev.entries ?? []), ...added],
       }));
-      setStatusMsg(`Imported ${added.length} item(s) from ${file.name}`);
+      setExportBusy(null);
+      if (added.some((item) => !item.answerFormatted.trim())) {
+        setStatusMsg(`Extracted ${added.length} Qs from ${file.name}. Generating answers...`);
+        void handleGenerateAllAnswers(added);
+      } else {
+        setStatusMsg(`Imported ${added.length} item(s) from ${file.name}`);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'PDF import failed');
     } finally {
@@ -731,17 +849,43 @@ export function EditorClient({
     if (leftTab === 'qa') {
       return (
         <div className="flex flex-col h-full">
-          <div className="p-3 border-b border-[#E5E5E5] flex items-center justify-between gap-2 bg-[#FAFAFA]">
-            <button
-              onClick={addEntry}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold rounded-xl shadow-xs cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Question
-            </button>
-            <label className="inline-flex items-center gap-1 px-2.5 py-2 bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] text-xs font-bold rounded-xl cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-[#E31E24]" /> PDF
-              <input type="file" accept=".pdf" className="hidden" onChange={handleImportInsideEditor} />
-            </label>
+          <div className="p-3 border-b border-[#E5E5E5] space-y-2 bg-[#FAFAFA]">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                onClick={addEntry}
+                className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#E31E24] hover:bg-[#C8191E] text-white text-xs font-bold rounded-xl shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Question
+              </button>
+              <label className="min-h-[40px] inline-flex items-center gap-1 px-3 py-2 bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] text-xs font-bold rounded-xl cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-[#E31E24]" /> Upload PDF
+                <input type="file" accept=".pdf" className="hidden" onChange={handleImportInsideEditor} />
+              </label>
+            </div>
+            {(batchAiProgress || entries.some((e) => e.questionText.trim() && !e.answerFormatted.trim())) && (
+              <div className="flex items-center gap-2">
+                {batchAiProgress ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      batchCancelRef.current = true;
+                    }}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#111111] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E31E24]" />
+                    Stop AI ({batchAiProgress.current}/{batchAiProgress.total})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateAllAnswers()}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] text-[#E31E24] text-xs font-bold cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Generate All Answers
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
@@ -884,15 +1028,15 @@ export function EditorClient({
                   </div>
 
                   {/* Quick action bar */}
-                  <div className="px-2.5 pb-2 flex flex-wrap items-center gap-1.5">
+                  <div className="px-2.5 pb-2.5 flex flex-wrap items-center gap-1.5">
                     <button
                       onClick={(ev) => {
                         ev.stopPropagation();
                         setEditingEntryId(isEditing ? null : entry.id);
                       }}
-                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#111111] hover:bg-[#262626] text-white cursor-pointer"
+                      className="min-h-[34px] text-[11px] font-bold px-2.5 py-1 rounded-xl bg-[#111111] hover:bg-[#262626] text-white cursor-pointer"
                     >
-                      {isEditing ? 'Close Editor' : 'Edit Q&A'}
+                      {isEditing ? 'Done' : 'Edit Q&A'}
                     </button>
                     <button
                       disabled={isBusy}
@@ -900,10 +1044,26 @@ export function EditorClient({
                         ev.stopPropagation();
                         handleAiGenerate(entry);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] text-[#E31E24] disabled:opacity-50 cursor-pointer"
+                      className="min-h-[34px] inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-xl bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] text-[#E31E24] disabled:opacity-50 cursor-pointer"
                     >
-                      {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                      AI Answer
+                      {isBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : entry.answerFormatted.trim() ? (
+                        <RefreshCw className="w-3 h-3" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      {entry.answerFormatted.trim() ? 'Regenerate' : 'AI Answer'}
+                    </button>
+                    <button
+                      disabled={isBusy}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        handleAiCondense(entry);
+                      }}
+                      className="min-h-[34px] inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-xl bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Minimize2 className="w-3 h-3 text-[#E31E24]" /> Compact Micro
                     </button>
                     <button
                       disabled={isBusy}
@@ -911,7 +1071,7 @@ export function EditorClient({
                         ev.stopPropagation();
                         handleAiConvert(entry);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-[#F5F5F5] border border-[#D4D4D4] hover:border-[#111111] text-[#111111] disabled:opacity-50 cursor-pointer"
+                      className="min-h-[34px] inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-xl bg-[#F5F5F5] border border-[#D4D4D4] hover:border-[#111111] text-[#111111] disabled:opacity-50 cursor-pointer"
                     >
                       <Wand2 className="w-3 h-3 text-[#E31E24]" /> Format
                     </button>
@@ -926,7 +1086,7 @@ export function EditorClient({
                         ]);
                         setCombineEntryId(entry.id);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] cursor-pointer"
+                      className="min-h-[34px] inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-xl bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] cursor-pointer"
                     >
                       <Layers className="w-3 h-3 text-[#111111]" /> Combine
                     </button>
@@ -2235,6 +2395,7 @@ export function EditorClient({
       {/* Status / Error Banner */}
       {(statusMsg || errorMsg || exportBusy) && (
         <div
+          role={errorMsg ? 'alert' : 'status'}
           className={`px-4 py-1.5 text-xs font-bold flex items-center justify-between shrink-0 ${
             errorMsg
               ? 'bg-[#FEF2F2] text-[#E31E24] border-b border-[#FECACA]'
@@ -2520,15 +2681,18 @@ export function EditorClient({
         </aside>
       </div>
 
-      {/* MOBILE BOTTOM DOCK & SHEET (< 1024px) */}
-      <div className="lg:hidden bg-white border-t border-[#E5E5E5] shrink-0 pb-[env(safe-area-inset-bottom)]">
+      {/* MOBILE BOTTOM DOCK & ANDROID SHEET (< 1024px) */}
+      <div className="lg:hidden bg-white border-t border-[#E5E5E5] shrink-0 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)]">
         {mobileSheet !== 'none' && (
           <div
             className={`${
-              mobileSheetTall ? 'h-[78dvh]' : 'h-[54dvh]'
-            } border-b border-[#E5E5E5] flex flex-col bg-white transition-[height] duration-150`}
+              mobileSheetTall ? 'h-[78dvh]' : 'h-[56dvh]'
+            } border-b border-[#E5E5E5] flex flex-col bg-white rounded-t-3xl transition-[height] duration-150`}
           >
-            <div className="px-2.5 py-2 bg-[#FAFAFA] border-b border-[#E5E5E5] flex items-center justify-between gap-1.5">
+            <div className="pt-2 flex justify-center" aria-hidden="true">
+              <div className="w-10 h-1 rounded-full bg-[#D4D4D4]" />
+            </div>
+            <div className="px-3 py-2 bg-[#FAFAFA] border-b border-[#E5E5E5] flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1 overflow-x-auto min-w-0">
                 {mobileSheet === 'qa' ? (
                   (
@@ -2651,14 +2815,13 @@ export function EditorClient({
 
       {/* AI Combine Multiple Answers Modal */}
       {combineEntryId && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5E5E5] rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-xl">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center sm:p-4">
+          <div className="bg-white border border-[#E5E5E5] rounded-t-3xl sm:rounded-2xl max-w-2xl w-full max-h-[88dvh] flex flex-col shadow-xl">
+            <div className="w-10 h-1 bg-[#D4D4D4] rounded-full mx-auto mt-2.5 sm:hidden" aria-hidden="true" />
             <div className="p-4 border-b border-[#E5E5E5] flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-extrabold text-[#111111]">Combine Multiple Answers (Mode C)</h3>
-                <p className="text-xs text-[#525252]">
-                  Paste 2 to 4 answers for this question. Common &amp; unique details are merged without repetition.
-                </p>
+                <h3 className="text-sm font-extrabold text-[#111111]">Combine Answers</h3>
+                <p className="text-xs text-[#525252]">Merge 2–4 answers into one micro note.</p>
               </div>
               <button onClick={() => setCombineEntryId(null)} className="p-1 text-[#525252] hover:text-[#E31E24] cursor-pointer">
                 <X className="w-4 h-4" />

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Loader2, LogIn, Mail, ShieldCheck, UserPlus } from 'lucide-react';
+import { Loader2, LogIn, Mail, UserPlus } from 'lucide-react';
 import { BrandMark } from '@/components/BrandMark';
 import {
   AuthUserSummary,
@@ -78,17 +78,11 @@ export function AuthPanel({
     >
       <div className="flex flex-col items-center text-center space-y-2 pb-1">
         <BrandMark variant={compact ? 'horizontal' : 'full'} compact />
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24] text-[10px] font-bold uppercase tracking-wide">
-          <ShieldCheck className="w-3.5 h-3.5" /> Firebase Auth · Spark Free Tier
-        </div>
         <h1 className="text-lg sm:text-xl font-extrabold text-[#111111]">
-          {mode === 'login' && 'Sign in to Apna Micro'}
-          {mode === 'signup' && 'Create your free Apna Micro account'}
-          {mode === 'reset' && 'Reset Your Password'}
+          {mode === 'login' && 'Sign In'}
+          {mode === 'signup' && 'Create Account'}
+          {mode === 'reset' && 'Reset Password'}
         </h1>
-        <p className="text-xs text-[#525252] max-w-sm">
-          Sync your A4 Micro Notes across devices using Cloud Firestore, or work locally inside your browser.
-        </p>
       </div>
 
       <div className="flex gap-1.5 p-1 bg-[#F5F5F5] border border-[#E5E5E5] rounded-xl text-xs font-bold">
@@ -256,9 +250,9 @@ export function AuthPanel({
         <button
           type="button"
           onClick={onContinueOffline}
-          className="w-full py-2 text-xs font-bold text-[#E31E24] hover:underline cursor-pointer"
+          className="w-full min-h-[42px] py-2 text-xs font-bold text-[#E31E24] hover:underline cursor-pointer"
         >
-          Continue in Local Browser Mode (IndexedDB · No Sign-In Required)
+          Continue Offline (Local Storage)
         </button>
       )}
     </div>

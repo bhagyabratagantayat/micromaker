@@ -18,6 +18,8 @@ import { AppSettings, Project, ProjectVersion, TemplateConfig } from '@/types/mi
 
 export function EditorWorkspaceLoader() {
   const searchParams = useSearchParams();
+  const projectIdParam = searchParams.get('id') || '';
+  const autoAiParam = searchParams.get('autoAi') === '1';
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AuthUserSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -40,12 +42,11 @@ export function EditorWorkspaceLoader() {
     if (!authReady) return;
     let active = true;
 
-    const queryId = searchParams.get('id') || '';
     const pathMatch =
       typeof window !== 'undefined'
         ? window.location.pathname.match(/^\/editor\/([^/]+)\/?$/)
         : null;
-    const projectId = queryId || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
+    const projectId = projectIdParam || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
 
     if (!projectId) {
       setError('No project selected.');
@@ -83,7 +84,7 @@ export function EditorWorkspaceLoader() {
     return () => {
       active = false;
     };
-  }, [authReady, user, searchParams]);
+  }, [authReady, user, projectIdParam]);
 
   if (loading) {
     return <AmLoadingScreen message="Loading Apna Micro A4 Studio..." />;
@@ -127,6 +128,7 @@ export function EditorWorkspaceLoader() {
       currentUserUid={user?.uid ?? null}
       initialAppSettings={appSettings}
       initialSyncWarning={syncWarning}
+      autoAiOnOpen={autoAiParam}
     />
   );
 }
