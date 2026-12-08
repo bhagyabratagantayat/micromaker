@@ -32,7 +32,7 @@ interface GroqRequestBody {
 const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
 const MAX_PAYLOAD_BYTES = 32 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 25;
+const RATE_LIMIT_MAX_REQUESTS = 70;
 const GROQ_TIMEOUT_MS = 28_000;
 
 const ipBuckets = new Map<string, number[]>();
@@ -374,10 +374,17 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
 
     if (!upstream.ok) {
       if (upstream.status === 429) {
+        const retrySec = Math.max(2, Math.min(45, Number(upstream.headers.get('Retry-After')) || 6));
         return jsonResponse(
-          { error: 'AI service is busy right now. Please retry in a few seconds.' },
+          {
+            error: `AI rate limit reached. Retrying in ${retrySec}s.`,
+            retryAfterSec: retrySec,
+          },
           429,
-          cors
+          {
+            ...cors,
+            'Retry-After': String(retrySec),
+          }
         );
       }
       if (upstream.status === 401 || upstream.status === 403) {

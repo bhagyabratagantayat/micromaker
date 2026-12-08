@@ -6,6 +6,15 @@ import { computeColumnSpaceBudget, paginateProject } from '@/lib/layout/paginato
 import { getByokSecrets } from '@/lib/storage/indexedDbRepo';
 import { AppSettings, Project, QAEntry } from '@/types/micro-notes';
 
+export class AiRateLimitError extends Error {
+  retryAfterSec: number;
+  constructor(message: string, retryAfterSec = 6) {
+    super(message);
+    this.name = 'AiRateLimitError';
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
 export interface ClientAiResult {
   mode: 'generate' | 'convert' | 'combine' | 'condense';
   provider: string;
@@ -86,6 +95,7 @@ async function callPlatformGroq(payload: PlatformGroqPayload): Promise<{
   provider: string;
   text: string;
   error?: string;
+  retryAfterSec?: number;
   hardError?: boolean;
 }> {
   const endpoint = `${getAiProxyBase()}/api/ai/groq`;
@@ -116,15 +126,21 @@ async function callPlatformGroq(payload: PlatformGroqPayload): Promise<{
       text?: string;
       model?: string;
       error?: string;
+      retryAfterSec?: number;
     };
 
     if (!res.ok || !data.ok || !data.text) {
       const hardError = res.status === 400 || res.status === 413 || res.status === 429 || res.status === 403;
+      const retrySec =
+        res.status === 429
+          ? Number(data.retryAfterSec || res.headers.get('Retry-After') || 6)
+          : undefined;
       return {
         ok: false,
         provider: 'platform-groq',
         text: '',
         hardError,
+        retryAfterSec: retrySec,
         error: data.error || `Platform AI returned status ${res.status}.`,
       };
     }
@@ -150,7 +166,7 @@ async function callClientLLM(
   userPrompt: string,
   settings: AppSettings,
   groqPayload?: PlatformGroqPayload
-): Promise<{ ok: boolean; provider: string; text: string; error?: string }> {
+): Promise<{ ok: boolean; provider: string; text: string; error?: string; retryAfterSec?: number }> {
   const secrets = getByokSecrets();
   const preferred = settings.aiProvider || 'auto';
 
@@ -421,6 +437,9 @@ export async function generateClientAiAnswer(input: {
     regenerate: input.regenerate,
   });
   if (!llm.ok) {
+    if (llm.retryAfterSec) {
+      throw new AiRateLimitError(llm.error || 'Rate limit reached.', llm.retryAfterSec);
+    }
     throw new Error(llm.error || 'AI generation failed.');
   }
 

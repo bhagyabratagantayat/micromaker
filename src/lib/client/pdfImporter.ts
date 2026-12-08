@@ -155,7 +155,9 @@ export async function importPdfInBrowser(
 
       ocrPages++;
       onProgress?.(`Running local browser OCR (${ocrLang}) on scanned page ${pageNum}/${pdfDoc.numPages}...`);
-      const viewport = page.getViewport({ scale: 2.0 });
+      const baseVp = page.getViewport({ scale: 1 });
+      const targetScale = Math.max(1.2, Math.min(2.0, 2200 / Math.max(1, baseVp.width)));
+      const viewport = page.getViewport({ scale: targetScale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(viewport.width);
       canvas.height = Math.round(viewport.height);

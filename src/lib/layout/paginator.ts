@@ -728,8 +728,10 @@ export function paginateProject(project: Project): LayoutResult {
     };
   }
 
+  const isOnePerColClip = layoutMode === 'one-per-col-clip';
+  const isFullFill = layoutMode === 'full-fill';
   const maxPerColRaw = Number(ps.maxQuestionsPerColumn ?? 0);
-  const maxPerCol = maxPerColRaw > 0 ? Math.min(4, maxPerColRaw) : 999;
+  const maxPerCol = isOnePerColClip ? 1 : maxPerColRaw > 0 ? Math.min(4, maxPerColRaw) : 999;
   const questionGapPx = ps.removeLineSpace ? 1 : Math.max(2, Number(ps.questionSpacingPx ?? 4));
   const strictSinglePage = layoutMode === 'strict-single-page' && !ps.showHiddenQuestions;
 
@@ -810,7 +812,7 @@ export function paginateProject(project: Project): LayoutResult {
       continue;
     }
 
-    if (totalHeightPx <= columnHeightPx && layoutMode !== 'flow') {
+    if (totalHeightPx <= columnHeightPx && layoutMode !== 'flow' && !isFullFill && !isOnePerColClip) {
       // Whole Q&A fits in one column -> move intact to next column / page
       if (!advanceColumn()) {
         for (let k = i; k < entries.length; k++) {
@@ -828,10 +830,54 @@ export function paginateProject(project: Project): LayoutResult {
       continue;
     }
 
-    // 2. Oversized Q&A (taller than 1 column) OR Continuous Flow mode:
-    // Move to next column first if current column has < 28% height remaining or can't fit header + first line
+    // Special Mode: Strictly 1 Question per Column — fit as many full word-wrapped lines as columnHeightPx allows, clip overflow cleanly without spilling into next column
+    if (isOnePerColClip) {
+      const colBlocks: LayoutBlock[] = [];
+      let usedH = 0;
+      let clipped = false;
+      for (const b of blocks) {
+        const spaceLeft = columnHeightPx - usedH;
+        if (spaceLeft <= 6) {
+          clipped = true;
+          break;
+        }
+        if (b.estimatedHeightPx <= spaceLeft) {
+          colBlocks.push(b);
+          usedH += b.estimatedHeightPx;
+        } else {
+          const { fit } = splitBlockForHeight(b, spaceLeft, columnWidthPx);
+          if (fit) {
+            colBlocks.push(fit);
+            usedH += fit.estimatedHeightPx;
+          }
+          clipped = true;
+          break;
+        }
+      }
+      if (colBlocks.length === 0 && blocks.length > 0) {
+        colBlocks.push(blocks[0]);
+        usedH = Math.min(columnHeightPx, blocks[0].estimatedHeightPx);
+        clipped = true;
+      }
+      addGroupToCurrentCol(entry, colBlocks, usedH, false, clipped);
+      if (clipped) {
+        overflowWarnings.push({
+          entryId: entry.id,
+          questionNumber: entry.questionNumber,
+          estimatedHeightPx: totalHeightPx,
+          columnHeightPx: Math.round(columnHeightPx),
+        });
+      }
+      continue;
+    }
+
+    // 2. Oversized Q&A (taller than 1 column) OR Continuous Flow / Full-Fill mode:
+    // In standard modes move to next column if < 25% left; in Full-Fill use every line down to the bottom margin
     const hdrPlusFirst = (blocks[0]?.estimatedHeightPx ?? 40) + Math.min(blocks[1]?.estimatedHeightPx ?? 24, 36);
-    if (col.blocks.length > 0 && (remaining < columnHeightPx * 0.25 || remaining < hdrPlusFirst)) {
+    const shouldSkipPartialCol = isFullFill
+      ? col.blocks.length > 0 && remaining < hdrPlusFirst
+      : col.blocks.length > 0 && (remaining < columnHeightPx * 0.25 || remaining < hdrPlusFirst);
+    if (shouldSkipPartialCol) {
       if (!advanceColumn()) {
         for (let k = i; k < entries.length; k++) {
           hiddenEntries.push({

@@ -281,11 +281,16 @@ export interface ClientPdfResult {
   fileName: string;
   fileSize: number;
   pageCount: number;
+  sheetMode: 'portrait-a4' | 'two-up-landscape';
   layout: LayoutResult;
   embeddedFonts: string[];
 }
 
-export async function generateClientVectorPdf(project: Project): Promise<ClientPdfResult> {
+export async function generateClientVectorPdf(
+  project: Project,
+  options: { sheetMode?: 'portrait-a4' | 'two-up-landscape' } = {}
+): Promise<ClientPdfResult> {
+  const sheetMode = options.sheetMode ?? project.pageSettings.printSheetMode ?? 'portrait-a4';
   const layout = paginateProject(project);
   const ps = project.pageSettings;
 
@@ -372,8 +377,8 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
   const footerReservePt = ps.showPageNumbers ? (layout.footerHeightMm + 1.5) * MM_TO_PT : 0;
 
   const accentColor = hexToRgb(ps.printMonochrome ? '#000000' : ps.accentColor);
-  const dividerColor = hexToRgb(ps.printMonochrome ? '#262626' : '#A3A3A3');
-  const borderNeutral = hexToRgb(ps.printMonochrome ? '#737373' : '#CBD5E1');
+  const dividerColor = hexToRgb(ps.printMonochrome ? '#000000' : '#A3A3A3');
+  const borderNeutral = hexToRgb(ps.printMonochrome ? '#000000' : '#CBD5E1');
 
   for (const packedPage of layout.pages) {
     const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
@@ -495,24 +500,82 @@ export async function generateClientVectorPdf(project: Project): Promise<ClientP
     }
   }
 
-  const pdfBytes = await pdfDoc.save();
+  let finalPdfBytes = await pdfDoc.save();
+  let outputPageCount = layout.totalPages;
+
+  if (sheetMode === 'two-up-landscape') {
+    const outDoc = await PDFDocument.create();
+    outDoc.registerFontkit(fontkit);
+    outDoc.setTitle(`${project.title || 'Apna Micro Notes'} (2-Up A4 Landscape)`);
+    outDoc.setCreator('Apna Micro – 2-Up Landscape Imposition');
+    outDoc.setProducer('Apna Micro (pdf-lib)');
+
+    const landW = A4_HEIGHT_PT; // 841.89 pt (297 mm)
+    const landH = A4_WIDTH_PT;  // 595.28 pt (210 mm)
+    const outerMarginPt = 4 * MM_TO_PT;
+    const centerGutterPt = 6 * MM_TO_PT;
+    const slotW = (landW - outerMarginPt * 2 - centerGutterPt) / 2;
+    const slotH = landH - outerMarginPt * 2;
+    const scale = Math.min(slotW / pageWidthPt, slotH / pageHeightPt);
+    const drawnW = pageWidthPt * scale;
+    const drawnH = pageHeightPt * scale;
+    const drawY = outerMarginPt + (slotH - drawnH) / 2;
+    const leftX = outerMarginPt + (slotW - drawnW) / 2;
+    const rightX = outerMarginPt + slotW + centerGutterPt + (slotW - drawnW) / 2;
+    const cutX = landW / 2;
+
+    const srcPages = pdfDoc.getPages();
+    for (let idx = 0; idx < srcPages.length; idx += 2) {
+      const sheet = outDoc.addPage([landW, landH]);
+      const [embeddedLeft] = await outDoc.embedPages([srcPages[idx]]);
+      sheet.drawPage(embeddedLeft, {
+        x: leftX,
+        y: drawY,
+        xScale: scale,
+        yScale: scale,
+      });
+
+      if (idx + 1 < srcPages.length) {
+        const [embeddedRight] = await outDoc.embedPages([srcPages[idx + 1]]);
+        sheet.drawPage(embeddedRight, {
+          x: rightX,
+          y: drawY,
+          xScale: scale,
+          yScale: scale,
+        });
+      }
+
+      // Symmetric center fold/cut guide line between the two A4 halves
+      sheet.drawLine({
+        start: { x: cutX, y: outerMarginPt },
+        end: { x: cutX, y: landH - outerMarginPt },
+        thickness: 0.45,
+        color: dividerColor,
+      });
+    }
+
+    finalPdfBytes = await outDoc.save();
+    outputPageCount = outDoc.getPageCount();
+  }
+
   const slug =
     (project.title || 'apna_micro')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 48) || 'apna_micro';
-  const fileName = `${slug}_A4.pdf`;
-  const ab = new ArrayBuffer(pdfBytes.byteLength);
-  new Uint8Array(ab).set(pdfBytes);
+  const fileName = sheetMode === 'two-up-landscape' ? `${slug}_2up_landscape_A4.pdf` : `${slug}_A4.pdf`;
+  const ab = new ArrayBuffer(finalPdfBytes.byteLength);
+  new Uint8Array(ab).set(finalPdfBytes);
   const blob = new Blob([ab], { type: 'application/pdf' });
 
   return {
-    pdfBytes,
+    pdfBytes: finalPdfBytes,
     blob,
     fileName,
-    fileSize: pdfBytes.byteLength,
-    pageCount: layout.totalPages,
+    fileSize: finalPdfBytes.byteLength,
+    pageCount: outputPageCount,
+    sheetMode,
     layout,
     embeddedFonts,
   };
@@ -540,8 +603,8 @@ function renderBlockToPdf(
   const oyPt = -(s.offsetY || 0) * 0.75;
   const textColor = hexToRgb(printMonochrome ? '#000000' : s.textColor);
 
-  const availW = Math.max(24, colWidthPt - padPt * 2 - marPt * 2);
-  const baseX = colLeftPt + padPt + marPt + oxPt;
+  const availW = Math.max(24, colWidthPt - padPt * 2 - marPt * 2 - 2.5);
+  const baseX = colLeftPt + padPt + marPt + 1.25 + oxPt;
   let y = startY - marPt + oyPt;
 
   const drawWrapped = (

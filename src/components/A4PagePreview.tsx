@@ -87,8 +87,8 @@ export function A4PagePreview({
   const baseWidthPx = ps.widthMm * MM_TO_PX;
   const baseHeightPx = ps.heightMm * MM_TO_PX;
   const accent = ps.printMonochrome ? '#000000' : ps.accentColor;
-  const dividerColor = ps.printMonochrome ? '#262626' : '#A3A3A3';
-  const borderNeutral = ps.printMonochrome ? '#737373' : '#D4D4D4';
+  const dividerColor = ps.printMonochrome ? '#000000' : '#A3A3A3';
+  const borderNeutral = ps.printMonochrome ? '#000000' : '#D4D4D4';
   const noGap = Boolean(ps.removeLineSpace);
   const headerFont = resolveFontCss(project.textStyle.fontFamily);
 
@@ -208,7 +208,7 @@ export function A4PagePreview({
                   fontSize: `${Math.max(5, s.fontSizePt * 0.92)}pt`,
                   marginTop: '1.5px',
                   paddingBottom: '1px',
-                  borderBottom: `0.4px solid ${ps.printMonochrome ? '#B5B5B5' : borderNeutral}`,
+                  borderBottom: `0.4px solid ${borderNeutral}`,
                   fontWeight: 600,
                 }}
               >
@@ -365,7 +365,7 @@ export function A4PagePreview({
           if (firstStyle) startBlockDrag(ev, group.entryId, firstStyle.offsetX, firstStyle.offsetY);
         }}
         style={{
-          borderTop: gIdx > 0 && !group.isContinuation ? `0.5px solid ${ps.printMonochrome ? '#404040' : '#A3A3A3'}` : undefined,
+          borderTop: gIdx > 0 && !group.isContinuation ? `0.5px solid ${ps.printMonochrome ? '#000000' : '#A3A3A3'}` : undefined,
           paddingTop: gIdx > 0 && !group.isContinuation ? `${noGap ? 1 : Math.max(2, Math.round((ps.questionSpacingPx ?? 4) * 0.6))}px` : undefined,
           marginBottom: gIdx < totalGroups - 1 ? `${noGap ? 1 : (ps.questionSpacingPx ?? 4)}px` : undefined,
           outline: isSelected ? '1.5px dashed #E31E24' : undefined,
@@ -433,7 +433,9 @@ export function A4PagePreview({
             display: 'flex',
             flexDirection: 'row',
             flex: 1,
-            alignItems: 'flex-start',
+            minHeight: 0,
+            overflow: 'hidden',
+            alignItems: 'stretch',
           }}
         >
           {page.columns.map((col, idx) => {

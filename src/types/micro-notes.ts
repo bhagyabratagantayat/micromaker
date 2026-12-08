@@ -2,7 +2,7 @@ export type ColumnCount = 1 | 2 | 3 | 4 | 5 | 6;
 export type TextAlignMode = 'left' | 'justify' | 'center';
 export type FontFamilyId = 'times' | 'inter' | 'georgia' | 'mono' | 'arial';
 
-export type LayoutMode = 'strict-single-page' | 'multi-page' | 'flow';
+export type LayoutMode = 'strict-single-page' | 'multi-page' | 'flow' | 'one-per-col-clip' | 'full-fill';
 
 export interface PageSettings {
   paperSize: 'A4';
@@ -32,6 +32,7 @@ export interface PageSettings {
   showHeaderTitle: boolean;
   accentColor: string;
   printMonochrome: boolean;
+  printSheetMode?: 'portrait-a4' | 'two-up-landscape';
 }
 
 export interface TextStyleSettings {

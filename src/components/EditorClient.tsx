@@ -49,6 +49,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { A4PagePreview } from '@/components/A4PagePreview';
 import { BrandMark } from '@/components/BrandMark';
 import {
+  AiRateLimitError,
   combineAnswersClient,
   condenseMicroNotesClient,
   convertAnswerClient,
@@ -118,7 +119,10 @@ function triggerClientDownload(blob: Blob, fileName: string) {
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
@@ -505,31 +509,52 @@ export function EditorClient({
       const item = queue[i];
       setBatchAiProgress({ current: i + 1, total: queue.length });
       setAiBusyId(item.id);
-      try {
-        const data = await generateClientAiAnswer({
-          questionText: item.questionText,
-          marks: item.marks,
-          subject: project.subject,
-          settings: initialAppSettings,
-          project,
-          entry: item,
-        });
-        updateEntry(item.id, {
-          answerFormatted: data.answerFormatted,
-          answerRaw: item.answerRaw || data.answerFormatted,
-          sourceType: 'ai_generated',
-          aiStatus: 'generated',
-          needsReview: false,
-          reviewNote: data.reviewNote,
-        });
-        completed++;
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : 'AI generation stopped.';
-        setErrorMsg(`Stopped at ${item.questionNumber}: ${msg}`);
-        break;
-      } finally {
-        setAiBusyId(null);
+      let attempt = 0;
+      let itemDone = false;
+
+      while (!itemDone && attempt < 4 && !batchCancelRef.current) {
+        try {
+          const data = await generateClientAiAnswer({
+            questionText: item.questionText,
+            marks: item.marks,
+            subject: project.subject,
+            settings: initialAppSettings,
+            project,
+            entry: item,
+          });
+          updateEntry(item.id, {
+            answerFormatted: data.answerFormatted,
+            answerRaw: item.answerRaw || data.answerFormatted,
+            sourceType: 'ai_generated',
+            aiStatus: 'generated',
+            needsReview: false,
+            reviewNote: data.reviewNote,
+          });
+          completed++;
+          itemDone = true;
+          setStatusMsg(null);
+          if (i < queue.length - 1 && !batchCancelRef.current) {
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        } catch (e) {
+          if (e instanceof AiRateLimitError && attempt < 3) {
+            attempt++;
+            const waitSec = Math.max(2, Math.min(35, e.retryAfterSec || 6));
+            for (let rem = waitSec; rem > 0; rem--) {
+              if (batchCancelRef.current) break;
+              setStatusMsg(`Rate limit reached (${item.questionNumber}) — resuming in ${rem}s...`);
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+            continue;
+          }
+          const msg = e instanceof Error ? e.message : 'AI generation stopped.';
+          setErrorMsg(`Stopped at ${item.questionNumber}: ${msg}`);
+          break;
+        }
       }
+
+      setAiBusyId(null);
+      if (!itemDone) break;
     }
 
     setBatchAiProgress(null);
@@ -1889,22 +1914,65 @@ export function EditorClient({
               Page Distribution Mode
             </label>
             <select
+              aria-label="Page distribution mode"
               value={ps.layoutMode || 'multi-page'}
               onChange={(e) =>
                 commitProject((p) => ({
                   ...p,
                   pageSettings: {
                     ...p.pageSettings,
-                    layoutMode: e.target.value as 'strict-single-page' | 'multi-page' | 'flow',
+                    layoutMode: e.target.value as
+                      | 'strict-single-page'
+                      | 'multi-page'
+                      | 'flow'
+                      | 'one-per-col-clip'
+                      | 'full-fill',
                   },
                 }))
               }
               className="w-full px-2.5 py-2 text-xs font-bold border border-[#D4D4D4] rounded-lg bg-white text-[#111111]"
             >
               <option value="multi-page">Multi-Page Atomic (4-Col Default)</option>
+              <option value="one-per-col-clip">1 Question / Column (Strict · Clip Excess)</option>
+              <option value="full-fill">Full Fill (Zero Bottom White Space)</option>
               <option value="flow">Continuous Flow (Split Long Q&amp;As)</option>
               <option value="strict-single-page">Strict Single-Page A4 Overflow</option>
             </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-[#525252] uppercase block">
+              Print / PDF Sheet Format
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['portrait-a4', 'Portrait A4'],
+                  ['two-up-landscape', '2-Up Landscape'],
+                ] as const
+              ).map(([mode, label]) => {
+                const active = (ps.printSheetMode ?? 'portrait-a4') === mode;
+                return (
+                  <button
+                    type="button"
+                    key={mode}
+                    onClick={() =>
+                      commitProject((p) => ({
+                        ...p,
+                        pageSettings: { ...p.pageSettings, printSheetMode: mode },
+                      }))
+                    }
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                      active
+                        ? 'bg-[#E31E24] text-white border-[#E31E24] shadow-xs'
+                        : 'bg-white border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div>
@@ -2141,9 +2209,35 @@ export function EditorClient({
             <FileText className="w-4 h-4 text-[#E31E24]" />
             <span className="text-xs font-extrabold text-[#111111]">Vector A4 PDF Export</span>
           </div>
-          <p className="text-[11px] text-[#525252]">
-            Generates genuine selectable-text PDF at exact 210 × 297 mm dimensions with embedded fonts.
-          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ['portrait-a4', '1 Page / Sheet (Portrait)'],
+                ['two-up-landscape', '2 Pages / Sheet (Landscape)'],
+              ] as const
+            ).map(([mode, label]) => {
+              const active = (ps.printSheetMode ?? 'portrait-a4') === mode;
+              return (
+                <button
+                  type="button"
+                  key={mode}
+                  onClick={() =>
+                    commitProject((p) => ({
+                      ...p,
+                      pageSettings: { ...p.pageSettings, printSheetMode: mode },
+                    }))
+                  }
+                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                    active
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : 'bg-white border-[#D4D4D4] text-[#111111] hover:border-[#111111]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
@@ -2279,11 +2373,92 @@ export function EditorClient({
     [project]
   );
 
+  const isTwoUpLandscape = (project.pageSettings.printSheetMode ?? 'portrait-a4') === 'two-up-landscape';
+
+  const landscapePairs = useMemo(() => {
+    const pagesList = layout.pages;
+    const pairs: Array<[typeof pagesList[number], (typeof pagesList)[number] | null]> = [];
+    for (let i = 0; i < pagesList.length; i += 2) {
+      pairs.push([pagesList[i], pagesList[i + 1] ?? null]);
+    }
+    return pairs;
+  }, [layout]);
+
   const computedPrintZoom = useMemo(() => {
     if (typeof printPreviewZoom === 'number') return printPreviewZoom;
     const pad = printContainerWidth < 640 ? 24 : 56;
-    return Math.max(0.28, Math.min(1.05, (printContainerWidth - pad) / 793.7));
-  }, [printPreviewZoom, printContainerWidth]);
+    const targetSheetWidthPx = isTwoUpLandscape ? 1122.5 : 793.7;
+    return Math.max(0.24, Math.min(1.05, (printContainerWidth - pad) / targetSheetWidthPx));
+  }, [printPreviewZoom, printContainerWidth, isTwoUpLandscape]);
+
+  const renderLandscapeTwoUpSheet = (
+    leftPage: (typeof layout.pages)[number],
+    rightPage: (typeof layout.pages)[number] | null,
+    sheetZoom: number
+  ) => {
+    const halfScale = 0.6738;
+    const sheetW = 1122.5;
+    const sheetH = 793.7;
+    return (
+      <div
+        style={{
+          width: `${sheetW * sheetZoom}px`,
+          height: `${sheetH * sheetZoom}px`,
+          position: 'relative',
+          flexShrink: 0,
+        }}
+        className="ring-1 ring-neutral-300 bg-white overflow-hidden"
+      >
+        <div
+          style={{
+            width: '297mm',
+            height: '210mm',
+            padding: '4mm',
+            boxSizing: 'border-box',
+            backgroundColor: '#ffffff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            transform: `scale(${sheetZoom})`,
+            transformOrigin: 'top left',
+          }}
+        >
+          <div style={{ width: '141.5mm', height: '202mm', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <A4PagePreview
+              project={printPreviewProject}
+              layout={layout}
+              page={leftPage}
+              zoom={halfScale}
+              selectedEntryId={null}
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            style={{
+              width: '6mm',
+              height: '202mm',
+              display: 'flex',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ width: '0.5px', height: '100%', backgroundColor: '#000000' }} />
+          </div>
+          <div style={{ width: '141.5mm', height: '202mm', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {rightPage ? (
+              <A4PagePreview
+                project={printPreviewProject}
+                layout={layout}
+                page={rightPage}
+                zoom={halfScale}
+                selectedEntryId={null}
+              />
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -2919,16 +3094,48 @@ export function EditorClient({
                   <div className="text-xs sm:text-sm font-extrabold text-[#111111] flex items-center gap-1.5 flex-wrap">
                     <span>Print Preview</span>
                     <span className="px-1.5 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold">
-                      A4 · 210 × 297 mm
+                      {isTwoUpLandscape ? '2-Up Landscape · 297 × 210 mm' : 'A4 Portrait · 210 × 297 mm'}
                     </span>
                   </div>
                   <div className="text-[11px] text-[#525252] truncate">
-                    {layout.totalPages} A4 sheet{layout.totalPages === 1 ? '' : 's'} · {project.pageSettings.columns} Columns · {project.textStyle.fontSize}pt{project.pageSettings.removeLineSpace ? ' · No Line Space' : ''}
+                    {isTwoUpLandscape
+                      ? `${landscapePairs.length} landscape sheet${landscapePairs.length === 1 ? '' : 's'} (${layout.totalPages} A4 pages)`
+                      : `${layout.totalPages} A4 sheet${layout.totalPages === 1 ? '' : 's'}`} · {project.pageSettings.columns} Columns · {project.textStyle.fontSize}pt
                   </div>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex rounded-lg border border-[#D4D4D4] bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitProject((p) => ({
+                        ...p,
+                        pageSettings: { ...p.pageSettings, printSheetMode: 'portrait-a4' },
+                      }))
+                    }
+                    className={`px-2 h-7 rounded-md text-[11px] font-bold cursor-pointer ${
+                      !isTwoUpLandscape ? 'bg-[#111111] text-white' : 'text-[#111111]'
+                    }`}
+                  >
+                    1-Up Portrait
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitProject((p) => ({
+                        ...p,
+                        pageSettings: { ...p.pageSettings, printSheetMode: 'two-up-landscape' },
+                      }))
+                    }
+                    className={`px-2 h-7 rounded-md text-[11px] font-bold cursor-pointer ${
+                      isTwoUpLandscape ? 'bg-[#E31E24] text-white' : 'text-[#111111]'
+                    }`}
+                  >
+                    2-Up Landscape
+                  </button>
+                </div>
                 <select
                   aria-label="Print preview zoom"
                   value={typeof printPreviewZoom === 'number' ? String(printPreviewZoom) : printPreviewZoom}
@@ -2954,10 +3161,11 @@ export function EditorClient({
                   type="button"
                   disabled={Boolean(exportBusy)}
                   onClick={() => handleExportPdf(false)}
+                  aria-label="Download PDF"
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#111111] hover:bg-[#262626] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span className="hidden xs:inline">Download PDF</span>
+                  <span>Download PDF</span>
                 </button>
                 <button
                   type="button"
@@ -2982,41 +3190,63 @@ export function EditorClient({
               ref={printWrapRef}
               className="flex-1 overflow-auto bg-[#D4D4D4]/75 p-3 sm:p-6 flex flex-col items-center gap-6"
             >
-              {layout.pages.map((pg) => (
-                <div key={pg.pageNumber} className="flex flex-col items-center gap-1.5 shrink-0">
-                  <div className="text-[11px] font-bold text-[#111111] bg-white/95 border border-[#D4D4D4] px-2.5 py-0.5 rounded-full shadow-2xs">
-                    Page {pg.pageNumber} of {layout.totalPages} · A4 Portrait (210 × 297 mm)
-                  </div>
-                  <div className="shadow-xl ring-1 ring-black/15 bg-white">
-                    <A4PagePreview
-                      project={printPreviewProject}
-                      layout={layout}
-                      page={pg}
-                      zoom={computedPrintZoom}
-                      selectedEntryId={null}
-                    />
-                  </div>
-                </div>
-              ))}
+              {isTwoUpLandscape
+                ? landscapePairs.map(([leftPg, rightPg], idx) => (
+                    <div key={`pair-${idx}`} className="flex flex-col items-center gap-1.5 shrink-0">
+                      <div className="text-[11px] font-bold text-[#111111] bg-white/95 border border-[#D4D4D4] px-2.5 py-0.5 rounded-full shadow-2xs">
+                        Sheet {idx + 1} of {landscapePairs.length} · 2-Up A4 Landscape (Pages {leftPg.pageNumber}
+                        {rightPg ? ` + ${rightPg.pageNumber}` : ''})
+                      </div>
+                      <div className="shadow-xl ring-1 ring-black/15 bg-white">
+                        {renderLandscapeTwoUpSheet(leftPg, rightPg, computedPrintZoom)}
+                      </div>
+                    </div>
+                  ))
+                : layout.pages.map((pg) => (
+                    <div key={pg.pageNumber} className="flex flex-col items-center gap-1.5 shrink-0">
+                      <div className="text-[11px] font-bold text-[#111111] bg-white/95 border border-[#D4D4D4] px-2.5 py-0.5 rounded-full shadow-2xs">
+                        Page {pg.pageNumber} of {layout.totalPages} · A4 Portrait (210 × 297 mm)
+                      </div>
+                      <div className="shadow-xl ring-1 ring-black/15 bg-white">
+                        <A4PagePreview
+                          project={printPreviewProject}
+                          layout={layout}
+                          page={pg}
+                          zoom={computedPrintZoom}
+                          selectedEntryId={null}
+                        />
+                      </div>
+                    </div>
+                  ))}
             </div>
           </div>
         </div>
       )}
     </div>
 
-    {/* Hidden native-A4 print target rendered cleanly at exact 210 × 297 mm when printing */}
+    {isTwoUpLandscape && (
+      <style>{`@media print { @page { size: A4 landscape; margin: 0; } html, body, .am-print-pages { width: 297mm !important; } .am-print-page { width: 297mm !important; height: 210mm !important; } }`}</style>
+    )}
+
+    {/* Hidden native-A4 print target rendered cleanly when printing */}
     <div className="hidden print:block am-print-pages">
-      {layout.pages.map((pg) => (
-        <div key={`print-${pg.pageNumber}`} className="am-print-page">
-          <A4PagePreview
-            project={printPreviewProject}
-            layout={layout}
-            page={pg}
-            zoom={1}
-            selectedEntryId={null}
-          />
-        </div>
-      ))}
+      {isTwoUpLandscape
+        ? landscapePairs.map(([leftPg, rightPg], idx) => (
+            <div key={`print-pair-${idx}`} className="am-print-page">
+              {renderLandscapeTwoUpSheet(leftPg, rightPg, 1)}
+            </div>
+          ))
+        : layout.pages.map((pg) => (
+            <div key={`print-${pg.pageNumber}`} className="am-print-page">
+              <A4PagePreview
+                project={printPreviewProject}
+                layout={layout}
+                page={pg}
+                zoom={1}
+                selectedEntryId={null}
+              />
+            </div>
+          ))}
     </div>
     </>
   );
