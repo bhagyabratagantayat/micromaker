@@ -1,14 +1,10 @@
+import { sanitizeSafeSvg } from '@/lib/svgSanitizer';
+
 const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
 export function sanitizeSvgMarkup(svg: string): string {
-  if (!svg) return '';
-  return svg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, 'blocked:')
-    .trim();
+  return sanitizeSafeSvg(svg);
 }
 
 export async function validateClientUploadedFile(

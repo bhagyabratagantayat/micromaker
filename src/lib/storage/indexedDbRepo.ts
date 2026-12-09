@@ -10,7 +10,8 @@ const STORE_TEMPLATES = 'local_templates';
 const STORE_SETTINGS = 'local_settings';
 const STORE_FILES = 'local_files';
 
-const BYOK_STORAGE_KEY = 'apna_micro_byok_keys_v1';
+const LEGACY_BYOK_LOCAL_KEY = 'apna_micro_byok_keys_v1';
+const BYOK_SESSION_KEY = 'apna_micro_byok_keys_session_v1';
 
 export interface ByokSecrets {
   geminiApiKey?: string;
@@ -205,15 +206,47 @@ export async function removeLocalFileTemp(id: string): Promise<void> {
   await idbDelete(STORE_FILES, id).catch(() => undefined);
 }
 
+function scrubLegacyLocalByokStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LEGACY_BYOK_LOCAL_KEY);
+  } catch {
+    // Ignore storage access errors in restricted modes
+  }
+}
+
+export function sanitizeByokEndpointUrl(rawUrl: string | undefined, allowLocalHttp = false): string | undefined {
+  if (!rawUrl || !rawUrl.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === 'localhost' || host === '127.0.0.1';
+    if (parsed.protocol === 'https:') return parsed.toString().replace(/\/+$/, '');
+    if (allowLocalHttp && parsed.protocol === 'http:' && isLoopback) {
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * BYOK API Keys are stored strictly in browser localStorage and NEVER synced to Firestore.
+ * BYOK API Keys are stored strictly in browser sessionStorage (cleared when the tab/browser closes)
+ * and are NEVER written to persistent localStorage or synced to Cloud Firestore.
  */
 export function getByokSecrets(): ByokSecrets {
   if (typeof window === 'undefined') return {};
+  scrubLegacyLocalByokStorage();
   try {
-    const raw = window.localStorage.getItem(BYOK_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(BYOK_SESSION_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as ByokSecrets;
+    const parsed = JSON.parse(raw) as ByokSecrets;
+    return {
+      ...parsed,
+      openaiBaseUrl: sanitizeByokEndpointUrl(parsed.openaiBaseUrl, false),
+      ollamaBaseUrl: sanitizeByokEndpointUrl(parsed.ollamaBaseUrl, true),
+    };
   } catch {
     return {};
   }
@@ -221,23 +254,37 @@ export function getByokSecrets(): ByokSecrets {
 
 export function saveByokSecrets(patch: Partial<ByokSecrets>): ByokSecrets {
   if (typeof window === 'undefined') return {};
+  scrubLegacyLocalByokStorage();
   const prev = getByokSecrets();
   const next: ByokSecrets = { ...prev };
   for (const [k, v] of Object.entries(patch)) {
     const key = k as keyof ByokSecrets;
     if (typeof v === 'string' && v.trim() !== '') {
-      next[key] = v.trim();
+      if (key === 'openaiBaseUrl') {
+        const clean = sanitizeByokEndpointUrl(v, false);
+        if (clean) next.openaiBaseUrl = clean;
+      } else if (key === 'ollamaBaseUrl') {
+        const clean = sanitizeByokEndpointUrl(v, true);
+        if (clean) next.ollamaBaseUrl = clean;
+      } else {
+        next[key] = v.trim();
+      }
     } else if (v === '') {
       delete next[key];
     }
   }
-  window.localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(next));
+  window.sessionStorage.setItem(BYOK_SESSION_KEY, JSON.stringify(next));
   return next;
 }
 
 export function clearByokSecrets(): void {
   if (typeof window === 'undefined') return;
-  window.localStorage.removeItem(BYOK_STORAGE_KEY);
+  scrubLegacyLocalByokStorage();
+  try {
+    window.sessionStorage.removeItem(BYOK_SESSION_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
 }
 
 export function hasAnyByokKey(): boolean {

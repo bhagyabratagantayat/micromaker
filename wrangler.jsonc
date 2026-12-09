@@ -4,7 +4,9 @@
   "compatibility_date": "2025-03-01",
   "keep_vars": true,
   "vars": {
-    "GROQ_MODEL": "openai/gpt-oss-120b"
+    "GROQ_MODEL": "openai/gpt-oss-120b",
+    "FIREBASE_PROJECT_ID": "apnamicro",
+    "ALLOWED_ORIGINS": "https://apnamicro.web.app,https://apnamicro.firebaseapp.com"
   },
   "assets": {
     "directory": "./out",

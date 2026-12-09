@@ -448,7 +448,7 @@ export function DashboardClient() {
     setOllamaUrl('');
     setHasByok(false);
     setAiTestResult(null);
-    setSuccessMsg('Cleared all local BYOK API keys from this browser');
+    setSuccessMsg('Cleared all session BYOK API keys from this browser');
     setTimeout(() => setSuccessMsg(null), 3000);
   };
 
@@ -1517,19 +1517,19 @@ export function DashboardClient() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-[#111111] flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-[#E31E24]" />
-                    Bring Your Own AI Key (Browser localStorage Only)
+                    Bring Your Own AI Key (Session-Only — Clears on Close)
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                       hasByok ? 'bg-[#111111] text-white' : 'bg-[#FEF2F2] border border-[#FECACA] text-[#E31E24]'
                     }`}
                   >
-                    {hasByok ? 'BYOK Key Saved Locally' : 'No Local BYOK Key'}
+                    {hasByok ? 'Session BYOK Active' : 'No Session BYOK Key'}
                   </span>
                 </div>
-                <p className="text-[11px] text-[#525252] leading-relaxed">
-                  <strong className="text-[#111111]">Privacy notice:</strong> Because Apna Micro runs on Firebase Spark without a paid backend proxy, BYOK API keys are stored strictly in this browser&apos;s <code>localStorage</code> and are <strong className="text-[#111111]">never saved to Cloud Firestore</strong>. Direct browser-to-AI requests use your own key inside your browser environment.
-                </p>
+                <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#525252] leading-relaxed">
+                  <strong className="text-[#E31E24]">Security Warning:</strong> Optional BYOK keys are stored only in this tab&apos;s browser <code>sessionStorage</code> (never in persistent <code>localStorage</code> or Cloud Firestore) and automatically vanish when you close this tab/browser. Because browser-direct requests send your key from this origin, malicious browser extensions or compromised scripts could read keys active in memory—use a spending-capped key or signed-in Platform AI whenever possible.
+                </div>
                 <input
                   type="password"
                   value={geminiKey}

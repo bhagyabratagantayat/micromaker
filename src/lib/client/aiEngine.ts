@@ -65,7 +65,7 @@ function getAiProxyBase(): string {
 }
 
 interface PlatformGroqPayload {
-  mode: 'health' | 'generate' | 'convert' | 'combine' | 'condense';
+  mode: 'generate' | 'convert' | 'combine' | 'condense';
   questionText?: string;
   existingAnswer?: string;
   answers?: Array<{ title?: string; answer?: string; marks?: number }>;
@@ -78,15 +78,15 @@ interface PlatformGroqPayload {
   regenerate?: boolean;
 }
 
-async function getOptionalAuthHeader(): Promise<Record<string, string>> {
+async function getRequiredFirebaseIdToken(): Promise<string | null> {
   try {
     const { getFirebaseAuth } = await import('@/lib/firebase/config');
     const user = getFirebaseAuth().currentUser;
-    if (!user) return {};
+    if (!user) return null;
     const token = await user.getIdToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
+    return token || null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -100,12 +100,22 @@ async function callPlatformGroq(payload: PlatformGroqPayload): Promise<{
 }> {
   const endpoint = `${getAiProxyBase()}/api/ai/groq`;
   try {
-    const authHeader = await getOptionalAuthHeader();
+    const idToken = await getRequiredFirebaseIdToken();
+    if (!idToken) {
+      return {
+        ok: false,
+        provider: 'platform-groq',
+        text: '',
+        hardError: false,
+        error: 'Sign in with your Firebase account to use Platform AI, or configure an optional BYOK key in Settings.',
+      };
+    }
+
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...authHeader,
+        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify(payload),
     });
@@ -130,7 +140,13 @@ async function callPlatformGroq(payload: PlatformGroqPayload): Promise<{
     };
 
     if (!res.ok || !data.ok || !data.text) {
-      const hardError = res.status === 400 || res.status === 413 || res.status === 429 || res.status === 403;
+      const hardError =
+        res.status === 400 ||
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 413 ||
+        res.status === 415 ||
+        res.status === 429;
       const retrySec =
         res.status === 429
           ? Number(data.retryAfterSec || res.headers.get('Retry-After') || 6)

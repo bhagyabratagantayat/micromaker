@@ -61,6 +61,10 @@
         "source": "**",
         "headers": [
           {
+            "key": "Content-Security-Policy",
+            "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://firebase.googleapis.com https://*.firebaseio.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com http://127.0.0.1:11434 http://localhost:11434; frame-src 'self' https://apnamicro.firebaseapp.com https://accounts.google.com blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+          },
+          {
             "key": "X-Content-Type-Options",
             "value": "nosniff"
           },

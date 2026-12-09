@@ -1,39 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { NextRequest } from 'next/server';
+import { sanitizeSafeSvg } from '@/lib/svgSanitizer';
 
 const MAX_UPLOAD_BYTES = (Number(process.env.MAX_UPLOAD_MB || 50) || 50) * 1024 * 1024;
 const TMP_DIR = path.join(process.cwd(), 'storage', 'tmp');
 const STORAGE_DIR = path.resolve(process.cwd(), 'storage');
-
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-
-export function checkRateLimit(key: string, maxRequests = 60, windowMs = 60_000): boolean {
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || now > bucket.resetAt) {
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (bucket.count >= maxRequests) return false;
-  bucket.count += 1;
-  return true;
-}
-
-/**
- * Verifies optional API access token when APP_ACCESS_TOKEN is configured for public deployments.
- */
-export function checkApiAuth(req: NextRequest): { ok: true } | { ok: false; error: string } {
-  const configuredToken = process.env.APP_ACCESS_TOKEN?.trim();
-  if (!configuredToken) return { ok: true };
-  const authHeader = req.headers.get('authorization') || '';
-  const tokenHeader = req.headers.get('x-app-token') || '';
-  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (bearer === configuredToken || tokenHeader === configuredToken) {
-    return { ok: true };
-  }
-  return { ok: false, error: 'Unauthorized: invalid or missing API access token.' };
-}
 
 /**
  * Sanitizes filenames to prevent directory traversal or control characters.
@@ -52,16 +23,10 @@ export function isPathInsideStorage(targetPath: string): boolean {
 }
 
 /**
- * Strips dangerous script, event handler, and external script vectors from SVG markup.
+ * Strips dangerous script, event handler, and external script vectors from SVG markup via DOMPurify.
  */
 export function sanitizeSvgMarkup(svg: string): string {
-  if (!svg) return '';
-  return svg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, 'blocked:')
-    .trim();
+  return sanitizeSafeSvg(svg);
 }
 
 /**

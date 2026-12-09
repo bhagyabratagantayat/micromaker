@@ -1,19 +1,28 @@
 /**
  * Cloudflare Worker backend for Apna Micro.
- * Keeps GROQ_API_KEY strictly server-side (Cloudflare Secret / .dev.vars)
- * while serving static Next.js export assets from ./out via env.ASSETS.
+ * Keeps GROQ_API_KEY strictly server-side (Cloudflare Worker Secret / .dev.vars)
+ * while enforcing Firebase ID token auth, exact-origin validation, and layered rate limits.
  */
+
+import { FirebaseAuthError, verifyFirebaseIdToken, VerifyTokenOptions } from './firebaseAuth';
+
+export interface KVNamespaceLike {
+  get: (key: string, type?: 'text' | 'json') => Promise<unknown>;
+  put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
+}
 
 export interface WorkerEnv {
   GROQ_API_KEY?: string;
   GROQ_MODEL?: string;
+  FIREBASE_PROJECT_ID?: string;
   ALLOWED_ORIGINS?: string;
+  RATE_LIMIT_KV?: KVNamespaceLike;
   ASSETS: {
     fetch: (request: Request) => Promise<Response>;
   };
 }
 
-type GroqMode = 'health' | 'generate' | 'convert' | 'combine' | 'condense';
+type GroqMode = 'generate' | 'convert' | 'combine' | 'condense';
 
 interface GroqRequestBody {
   mode: GroqMode;
@@ -30,30 +39,64 @@ interface GroqRequestBody {
 }
 
 const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
+const DEFAULT_FIREBASE_PROJECT_ID = 'apnamicro';
 const MAX_PAYLOAD_BYTES = 32 * 1024;
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 70;
 const GROQ_TIMEOUT_MS = 28_000;
 
-const ipBuckets = new Map<string, number[]>();
+const IP_WINDOW_SEC = 60;
+const IP_MAX_REQUESTS = 40;
+const UID_MINUTE_WINDOW_SEC = 60;
+const UID_MINUTE_MAX_REQUESTS = 25;
+const UID_DAILY_WINDOW_SEC = 86_400;
+const UID_DAILY_MAX_REQUESTS = 200;
 
-function isOriginAllowed(origin: string | null, requestUrl: URL, env: WorkerEnv): boolean {
-  if (!origin) return true;
+const l1Buckets = new Map<string, number[]>();
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
+function buildExactAllowedOrigins(requestUrl: URL, env: WorkerEnv): Set<string> {
+  const allowed = new Set<string>([requestUrl.origin]);
+
+  if (env.ALLOWED_ORIGINS) {
+    for (const raw of env.ALLOWED_ORIGINS.split(',')) {
+      const candidate = raw.trim();
+      if (!candidate || candidate.includes('*')) continue;
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname))) {
+          allowed.add(parsed.origin);
+        }
+      } catch {
+        // Ignore invalid origin entries cleanly
+      }
+    }
+  }
+
+  if (isLoopbackHostname(requestUrl.hostname)) {
+    allowed.add('http://localhost:3000');
+    allowed.add('http://127.0.0.1:3000');
+    allowed.add('http://localhost:8787');
+    allowed.add('http://127.0.0.1:8787');
+  }
+
+  return allowed;
+}
+
+export function isOriginAllowed(
+  origin: string | null,
+  requestUrl: URL,
+  env: WorkerEnv,
+  options: { requireOrigin?: boolean } = {}
+): boolean {
+  const { requireOrigin = true } = options;
+  if (!origin) return !requireOrigin;
   try {
     const parsed = new URL(origin);
-    if (parsed.origin === requestUrl.origin) return true;
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1') return true;
-    if (host.endsWith('.workers.dev') || host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) {
-      return true;
-    }
-    if (env.ALLOWED_ORIGINS) {
-      const extras = env.ALLOWED_ORIGINS.split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (extras.includes(origin) || extras.includes(host)) return true;
-    }
-    return false;
+    const allowed = buildExactAllowedOrigins(requestUrl, env);
+    return allowed.has(parsed.origin);
   } catch {
     return false;
   }
@@ -85,37 +128,152 @@ function jsonResponse(
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
       ...extraHeaders,
     },
   });
 }
 
-function checkRateLimit(clientKey: string): { allowed: boolean; retryAfterSec: number; remaining: number } {
+function checkL1Window(key: string, maxRequests: number, windowSec: number): {
+  allowed: boolean;
+  retryAfterSec: number;
+  remaining: number;
+} {
   const now = Date.now();
-  const cutoff = now - RATE_LIMIT_WINDOW_MS;
-  const existing = ipBuckets.get(clientKey) || [];
+  const windowMs = windowSec * 1000;
+  const cutoff = now - windowMs;
+  const existing = l1Buckets.get(key) || [];
   const active = existing.filter((ts) => ts > cutoff);
 
-  if (active.length >= RATE_LIMIT_MAX_REQUESTS) {
+  if (active.length >= maxRequests) {
     const oldest = active[0] || now;
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
-    ipBuckets.set(clientKey, active);
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    l1Buckets.set(key, active);
     return { allowed: false, retryAfterSec, remaining: 0 };
   }
 
   active.push(now);
-  ipBuckets.set(clientKey, active);
-  if (ipBuckets.size > 2000) {
-    for (const [k, list] of ipBuckets.entries()) {
+  l1Buckets.set(key, active);
+  if (l1Buckets.size > 2000) {
+    for (const [k, list] of l1Buckets.entries()) {
       const pruned = list.filter((ts) => ts > cutoff);
-      if (pruned.length === 0) ipBuckets.delete(k);
-      else ipBuckets.set(k, pruned);
+      if (pruned.length === 0) l1Buckets.delete(k);
+      else l1Buckets.set(k, pruned);
     }
   }
   return {
     allowed: true,
     retryAfterSec: 0,
-    remaining: Math.max(0, RATE_LIMIT_MAX_REQUESTS - active.length),
+    remaining: Math.max(0, maxRequests - active.length),
+  };
+}
+
+async function incrementSharedCounter(
+  key: string,
+  maxRequests: number,
+  windowSec: number,
+  env: WorkerEnv
+): Promise<{ allowed: boolean; retryAfterSec: number; remaining: number }> {
+  const l1 = checkL1Window(key, maxRequests, windowSec);
+  if (!l1.allowed) return l1;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const windowBucket = Math.floor(nowSec / windowSec);
+  const bucketKey = `rl:v2:${key}:${windowBucket}`;
+  const resetAtSec = (windowBucket + 1) * windowSec;
+  const retryAfterSec = Math.max(1, resetAtSec - nowSec);
+
+  if (env.RATE_LIMIT_KV) {
+    try {
+      const raw = await env.RATE_LIMIT_KV.get(bucketKey, 'text');
+      const current = typeof raw === 'string' ? Number(raw) || 0 : 0;
+      if (current >= maxRequests) {
+        return { allowed: false, retryAfterSec, remaining: 0 };
+      }
+      const nextCount = current + 1;
+      await env.RATE_LIMIT_KV.put(bucketKey, String(nextCount), {
+        expirationTtl: Math.max(60, windowSec + 30),
+      });
+      return {
+        allowed: true,
+        retryAfterSec: 0,
+        remaining: Math.max(0, Math.min(l1.remaining, maxRequests - nextCount)),
+      };
+    } catch {
+      return l1;
+    }
+  }
+
+  const edgeCache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (edgeCache) {
+    try {
+      const cacheReq = new Request(`https://rate-limit.apnamicro.internal/${encodeURIComponent(bucketKey)}`);
+      const hit = await edgeCache.match(cacheReq);
+      let current = 0;
+      if (hit) {
+        const parsed = (await hit.json()) as { count?: number };
+        current = Number(parsed?.count) || 0;
+      }
+      if (current >= maxRequests) {
+        return { allowed: false, retryAfterSec, remaining: 0 };
+      }
+      const nextCount = current + 1;
+      await edgeCache.put(
+        cacheReq,
+        new Response(JSON.stringify({ count: nextCount }), {
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': `public, max-age=${retryAfterSec}`,
+          },
+        })
+      );
+      return {
+        allowed: true,
+        retryAfterSec: 0,
+        remaining: Math.max(0, Math.min(l1.remaining, maxRequests - nextCount)),
+      };
+    } catch {
+      return l1;
+    }
+  }
+
+  return l1;
+}
+
+export async function checkLayeredRateLimit(
+  uid: string,
+  clientIp: string,
+  env: WorkerEnv
+): Promise<{ allowed: boolean; retryAfterSec: number; remaining: number; scope?: string }> {
+  const ipCheck = await incrementSharedCounter(`ip:${clientIp}`, IP_MAX_REQUESTS, IP_WINDOW_SEC, env);
+  if (!ipCheck.allowed) {
+    return { ...ipCheck, scope: 'ip-minute' };
+  }
+
+  const userMinuteCheck = await incrementSharedCounter(
+    `uid-m:${uid}`,
+    UID_MINUTE_MAX_REQUESTS,
+    UID_MINUTE_WINDOW_SEC,
+    env
+  );
+  if (!userMinuteCheck.allowed) {
+    return { ...userMinuteCheck, scope: 'user-minute' };
+  }
+
+  const userDailyCheck = await incrementSharedCounter(
+    `uid-d:${uid}`,
+    UID_DAILY_MAX_REQUESTS,
+    UID_DAILY_WINDOW_SEC,
+    env
+  );
+  if (!userDailyCheck.allowed) {
+    return { ...userDailyCheck, scope: 'user-daily' };
+  }
+
+  return {
+    allowed: true,
+    retryAfterSec: 0,
+    remaining: Math.min(ipCheck.remaining, userMinuteCheck.remaining, userDailyCheck.remaining),
   };
 }
 
@@ -235,10 +393,23 @@ function cleanGeneratedOutput(raw: string): string {
     .trim();
 }
 
-async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Response> {
+export interface HandleGroqDeps {
+  verifyToken?: (token: string, options: VerifyTokenOptions) => Promise<{ uid: string }>;
+  tokenVerifyOptions?: Partial<VerifyTokenOptions>;
+  fetchImpl?: typeof fetch;
+}
+
+export async function handleGroqRequest(
+  request: Request,
+  env: WorkerEnv,
+  deps: HandleGroqDeps = {}
+): Promise<Response> {
   const url = new URL(request.url);
   const origin = request.headers.get('Origin');
-  const originOk = isOriginAllowed(origin, url, env);
+  const isHealthGet = url.pathname === '/api/ai/health' && request.method === 'GET';
+  const originOk = isOriginAllowed(origin, url, env, {
+    requireOrigin: !isHealthGet,
+  });
   const cors = buildCorsHeaders(origin, originOk);
 
   if (request.method === 'OPTIONS') {
@@ -247,15 +418,16 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
   }
 
   if (!originOk) {
-    return jsonResponse({ error: 'Cross-origin request blocked.' }, 403, cors);
+    return jsonResponse({ error: 'Request origin missing or not allowed.' }, 403, cors);
   }
 
   const model = (env.GROQ_MODEL || DEFAULT_GROQ_MODEL).trim();
 
-  if (url.pathname === '/api/ai/health' && request.method === 'GET') {
+  if (isHealthGet) {
     return jsonResponse(
       {
         ok: Boolean(env.GROQ_API_KEY),
+        requiresAuth: true,
         provider: 'platform-groq',
         model,
       },
@@ -264,8 +436,59 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
     );
   }
 
+  if (url.pathname !== '/api/ai/groq') {
+    return jsonResponse({ error: 'Not found.' }, 404, cors);
+  }
+
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed.' }, 405, cors);
+  }
+
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearerToken) {
+    return jsonResponse(
+      { error: 'Authentication required. Please sign in with Firebase to use Platform AI.' },
+      401,
+      {
+        ...cors,
+        'WWW-Authenticate': 'Bearer realm="apnamicro"',
+      }
+    );
+  }
+
+  const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  let uid: string;
+  try {
+    const verifier = deps.verifyToken || verifyFirebaseIdToken;
+    const verified = await verifier(bearerToken, {
+      projectId,
+      ...deps.tokenVerifyOptions,
+    });
+    uid = verified.uid;
+  } catch (err) {
+    const authErr = err instanceof FirebaseAuthError ? err : null;
+    const status = authErr?.status || 401;
+    return jsonResponse(
+      {
+        error:
+          status === 503
+            ? 'Authentication verification service temporarily unavailable.'
+            : authErr?.message || 'Invalid or expired authentication token.',
+      },
+      status,
+      status === 401
+        ? {
+            ...cors,
+            'WWW-Authenticate': 'Bearer realm="apnamicro", error="invalid_token"',
+          }
+        : cors
+    );
+  }
+
+  const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415, cors);
   }
 
   const contentLengthHeader = request.headers.get('Content-Length');
@@ -289,21 +512,9 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
     return jsonResponse({ error: 'Missing required field: mode.' }, 400, cors);
   }
 
-  const validModes: GroqMode[] = ['health', 'generate', 'convert', 'combine', 'condense'];
+  const validModes: GroqMode[] = ['generate', 'convert', 'combine', 'condense'];
   if (!validModes.includes(parsed.mode)) {
     return jsonResponse({ error: 'Unsupported AI mode.' }, 400, cors);
-  }
-
-  if (parsed.mode === 'health') {
-    return jsonResponse(
-      {
-        ok: Boolean(env.GROQ_API_KEY),
-        provider: 'platform-groq',
-        model,
-      },
-      200,
-      cors
-    );
   }
 
   if (!env.GROQ_API_KEY) {
@@ -318,11 +529,11 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
     request.headers.get('CF-Connecting-IP') ||
     request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'local-client';
-  const rate = checkRateLimit(clientIp);
+  const rate = await checkLayeredRateLimit(uid, clientIp, env);
   if (!rate.allowed) {
     return jsonResponse(
       {
-        error: `Too many AI requests. Please wait ${rate.retryAfterSec}s before trying again.`,
+        error: `Rate limit exceeded (${rate.scope || 'limit'}). Please wait ${rate.retryAfterSec}s before trying again.`,
         retryAfterSec: rate.retryAfterSec,
       },
       429,
@@ -351,9 +562,10 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
   const prompt = buildGroqPrompts(parsed);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), GROQ_TIMEOUT_MS);
+  const fetchFn = deps.fetchImpl || fetch;
 
   try {
-    const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const upstream = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -437,13 +649,60 @@ async function handleGroqRequest(request: Request, env: WorkerEnv): Promise<Resp
   }
 }
 
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://*.googleusercontent.com",
+  "font-src 'self' data:",
+  "worker-src 'self' blob:",
+  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://firebase.googleapis.com https://*.firebaseio.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com http://127.0.0.1:11434 http://localhost:11434",
+  "frame-src 'self' https://apnamicro.firebaseapp.com https://accounts.google.com blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+
+export async function serveAssetWithSecurityHeaders(request: Request, env: WorkerEnv): Promise<Response> {
+  const upstream = await env.ASSETS.fetch(request);
+  const headers = new Headers(upstream.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
+  const contentType = (headers.get('Content-Type') || '').toLowerCase();
+  if (contentType.includes('text/html') || !contentType) {
+    headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  }
+
+  const pathname = new URL(request.url).pathname;
+  if (
+    pathname === '/editor' ||
+    pathname.startsWith('/editor/') ||
+    pathname === '/login' ||
+    pathname.startsWith('/login/') ||
+    pathname === '/register' ||
+    pathname.startsWith('/register/')
+  ) {
+    headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers,
+  });
+}
+
 const worker = {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === '/api/ai/groq' || url.pathname === '/api/ai/health') {
+    if (url.pathname.startsWith('/api/ai/')) {
       return handleGroqRequest(request, env);
     }
-    return env.ASSETS.fetch(request);
+    return serveAssetWithSecurityHeaders(request, env);
   },
 };
 
